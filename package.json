@@ -5,8 +5,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/regenic-ai/regenic.git",
-    "directory": "packages/dsh-connector"
+    "url": "git+https://github.com/regenic-ai/dsh-connector.git"
+  },
+  "engines": {
+    "node": ">=20"
   },
   "private": true,
   "regenic": {
@@ -67,16 +69,20 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "pnpm --filter @regenic/plugin-host build && pnpm --filter @regenic/connector-contract build && pnpm --filter @regenic/connector-test-utils build && pnpm run build && node --test test/*.test.cjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "link-regenic": "node scripts/link-regenic.mjs --required",
+    "prebuild": "node scripts/link-regenic.mjs --required",
+    "pretest": "node scripts/link-regenic.mjs --required",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.cjs",
+    "typecheck": "node scripts/link-regenic.mjs --required && tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@regenic/connector-contract": "workspace:*",
-    "@regenic/plugin-host": "workspace:*",
     "ws": "^8.22.1"
   },
+  "peerDependencies": {
+    "@regenic/connector-contract": ">=0.3.0",
+    "@regenic/plugin-host": ">=0.1.0"
+  },
   "devDependencies": {
-    "@regenic/connector-test-utils": "workspace:*",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.18.2",
     "typescript": "^5.7.2"
