@@ -79,7 +79,7 @@
     "ws": "^8.22.1"
   },
   "peerDependencies": {
-    "@regenic/connector-contract": ">=0.3.0",
+    "@regenic/connector-contract": ">=0.3.1",
     "@regenic/plugin-host": ">=0.1.0"
   },
   "devDependencies": {
