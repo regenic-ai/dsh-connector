@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/dsh-connector",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "MIT",
   "repository": {
@@ -39,8 +39,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Uses the connector contract provided by the kernel. The package no longer ships its own copy.",
-      "zh": "改用内核提供的连接器契约，安装包不再自带这份模块。"
+      "en": "Follow-ups continue the same DSH session, and expired questions are no longer treated as answered.",
+      "zh": "追问会接着原来的 DSH 会话，过期问题不再当成已回答。"
     },
     "purpose": "tools",
     "connectionMode": "any",

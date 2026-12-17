@@ -14,8 +14,6 @@ import {
   type TaskExecutor,
   type ThreadPrompt,
   type WorkRun,
-  taskInstructionOf,
-  withUnattendedReplyRules,
 } from "@regenic/connector-contract";
 import { dshLocaleTables } from "./locales";
 import { resolveOperatorDshBaseUrl } from "./dsh-url";
@@ -87,6 +85,8 @@ export const dshTaskExecutor: TaskExecutor = {
       resume: true,
       status: true,
       prompts: true,
+      steer: true,
+      continue: true,
       local_workspace: true,
       wait: true,
     };
@@ -150,11 +150,26 @@ export const dshTaskExecutor: TaskExecutor = {
     );
     const stdin = composeDshStdin({
       skill: dshSkillOf(input.recipe.executor_config),
-      prompt: withUnattendedReplyRules(
-        input.task_instruction ?? taskInstructionOf(input.recipe.executor_config),
-      ),
+      prompt: input.task_instruction,
       evidence_text,
     });
+    const prior = input.continue_thread_id?.trim();
+    if (prior) {
+      const thread = parseConversationThread(prior);
+      await ctx.writeStdin(thread, stdin);
+      if (input.run_id) {
+        await rememberDshUsageBaseline(thread.target, input.run_id, { refresh: true });
+      }
+      const checkpoint = input.run_id
+        ? dshUsageCheckpoint(thread.target, input.run_id)
+        : undefined;
+      return {
+        external_run_id: prior,
+        agent_thread_id: prior,
+        status: "running" as const,
+        ...(checkpoint ? { checkpoint } : {}),
+      };
+    }
     const withTask = (await ctx.sysoutCreateWithTask?.()) === true;
     const thread = await ctx.spawnSysout({
       ...(staged?.cwd ? { cwd: staged.cwd } : {}),
@@ -179,7 +194,37 @@ export const dshTaskExecutor: TaskExecutor = {
   },
 
   async resume(input: ExecutorResumeInput, ctx: ExecutorContext) {
-    return this.status(input.run, ctx);
+    const followUp = input.input?.trim();
+    if (followUp) {
+      const sysoutId = input.run.agent_thread_id ?? input.run.external_run_id;
+      if (!sysoutId) {
+        throw new Error("DSH executor cannot take more input");
+      }
+      await ctx.writeStdin(parseConversationThread(sysoutId), followUp);
+    }
+    if (input.answer) {
+      const sysoutId = input.run.agent_thread_id ?? input.run.external_run_id;
+      if (!sysoutId || !ctx.answerPrompt) {
+        throw new Error("DSH executor cannot answer this prompt");
+      }
+      const accepted = await ctx.answerPrompt(
+        parseConversationThread(sysoutId),
+        input.answer,
+      );
+      if (!accepted.accepted) {
+        throw new Error("DSH rejected the prompt answer");
+      }
+    }
+    const run = input.answer
+      ? { ...input.run, prompts: input.run.prompts?.filter((prompt) => prompt.prompt_id !== input.answer?.prompt_id) }
+      : input.run;
+    const handle = await this.status(run, ctx);
+    if (!input.answer || handle.prompts !== undefined) return handle;
+    const remaining = new Map(
+      [...(run.prompts ?? []), ...(handle.prompt_updates ?? [])]
+        .map((prompt) => [prompt.prompt_id, prompt]),
+    );
+    return { ...handle, prompts: [...remaining.values()] };
   },
 
   async status(run: WorkRun, ctx: ExecutorContext): Promise<ExecutorRunHandle> {
@@ -200,12 +245,24 @@ export const dshTaskExecutor: TaskExecutor = {
         status: "failed",
       };
     }
-    const prompts = await ctx.listPrompts(thread);
+    const snapshot = await ctx.promptSnapshot?.(thread);
+    const live = snapshot && !("questions_empty" in snapshot)
+      ? [...snapshot]
+      : await ctx.listPrompts(thread);
+    const prompts = snapshot && "questions_empty" in snapshot
+      ? [...new Map([...(run.prompts ?? []).filter((prompt) => !prompt.prompt_id.startsWith("q:")), ...live]
+        .map((prompt) => [prompt.prompt_id, prompt])).values()]
+      : live;
     const transcript = await ctx.readTranscript(sysoutId);
-    const handle = handleFromWait(waitFromAbsentee({ prompts, transcript }), {
+    const observed = handleFromWait(waitFromAbsentee({ prompts, transcript }), {
       external_run_id: sysoutId,
       sysout_id: sysoutId,
     });
+    const handle = snapshot === undefined
+      ? ctx.promptSnapshot
+        ? { ...observed, prompts: undefined, prompt_updates: prompts }
+        : prompts.length ? observed : { ...observed, prompts: undefined }
+      : { ...observed, prompts };
     restoreDshUsageBaseline(thread.target, run.id, run.checkpoint);
     if (handle.status === "completed" || handle.status === "failed") {
       return attachUsageCheckpoint(await withRunUsage(handle, thread.target, run.id), thread.target, run);
