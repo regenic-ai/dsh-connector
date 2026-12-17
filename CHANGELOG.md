@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.5] - 2026-12-17
+
+`@regenic/connector-contract` 和 `@regenic/plugin-host` 改由内核提供。安装包不再自带这两份模块，驱动加载内核里的 `runUsage`。
+
 ## [0.1.4] - 2026-12-15
 
 安装包带上 `@regenic/connector-contract` 和 `@regenic/plugin-host`。市场安装不再把它们留在 peer 里，驱动可以加载。
