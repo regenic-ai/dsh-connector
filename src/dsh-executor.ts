@@ -1,10 +1,7 @@
 import {
-  appendAttributeChangeEvidence,
-  composeWorkspaceTaskEvidence,
-  formatWorkEvidence,
   handleFromWait,
   parseConversationThread,
-  stageConversationWorkspace,
+  prepareLocalAgentStart,
   waitFromAbsentee,
   type ExecutorContext,
   type ExecutorResumeInput,
@@ -126,32 +123,15 @@ export const dshTaskExecutor: TaskExecutor = {
     const selfServe = access?.agent_key && input.conversation?.task
       ? (await ensureDshContextPatch(access, ctx.env).catch(() => ({ ready: false }))).ready
       : false;
-    const staged = local
-      ? await stageConversationWorkspace(
-          ctx,
-          input.conversation,
-          input.work_item.id,
-          selfServe && access ? { self_serve: { run_id: access.run_id } } : undefined,
-        )
-      : undefined;
-    const evidence_text = appendAttributeChangeEvidence(
-      staged?.cwd
-        ? formatWorkEvidence({
-            thread_id: input.work_item.thread_id,
-            record_class: input.work_item.record_class,
-            thread_facet: input.work_item.thread_facet,
-            source: input.work_item.thread_id.split(":")[0] ?? "",
-            text: composeWorkspaceTaskEvidence({
-              current_line: input.conversation?.current_line,
-            }),
-          })
-        : input.evidence_text,
-      staged?.cwd ? input.attribute_change : undefined,
-    );
+    const prepared = await prepareLocalAgentStart(input, ctx, {
+      local,
+      self_serve: selfServe,
+      ...(selfServe && access?.run_id ? { self_serve_fields: { run_id: access.run_id } } : {}),
+    });
     const stdin = composeDshStdin({
       skill: dshSkillOf(input.recipe.executor_config),
       prompt: input.task_instruction,
-      evidence_text,
+      evidence_text: prepared.evidence_text,
     });
     const prior = input.continue_thread_id?.trim();
     if (prior) {
@@ -172,7 +152,7 @@ export const dshTaskExecutor: TaskExecutor = {
     }
     const withTask = (await ctx.sysoutCreateWithTask?.()) === true;
     const thread = await ctx.spawnSysout({
-      ...(staged?.cwd ? { cwd: staged.cwd } : {}),
+      ...prepared.spawn,
       ...(withTask ? { text: stdin } : {}),
     });
     const sysoutId = `${thread.source}:${thread.target}`;
