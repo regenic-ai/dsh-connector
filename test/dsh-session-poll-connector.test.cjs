@@ -739,6 +739,64 @@ describe("DshSessionPollConnector", () => {
       next_cursor: "1",
     });
   });
+
+  it("keeps assistant text that arrives after turn/end in order", async () => {
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              { type: "turn/start", seq: 1, time: 1_724_208_004_000, data: { turn: 2 } },
+              {
+                type: "user/message",
+                seq: 2,
+                time: 1_724_208_004_100,
+                data: {
+                  content: [{ type: "text", text: "排队的 B" }],
+                  source: { kind: "user", rpcId: "prompt-b" },
+                },
+              },
+              {
+                type: "turn/end",
+                seq: 3,
+                time: 1_724_208_004_200,
+                data: { turn: 2, reason: { kind: "completed" } },
+              },
+              {
+                type: "assistant/message",
+                seq: 4,
+                time: 1_724_208_004_300,
+                data: { message: { content: [{ type: "text", text: "结束后的回答" }] } },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-late",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    const records = result.batch.records;
+    assert.deepEqual(records.map((record) => record.external_id), [
+      "sess-late:1",
+      "sess-late:2",
+      "sess-late:3",
+      "sess-late:4",
+    ]);
+    assert.equal(surfaceOf(records[1]).request_id, "prompt-b");
+    assert.equal(surfaceOf(records[2]).turn.state, "ended");
+    assert.equal(surfaceOf(records[2]).turn.index, 2);
+    assert.equal(surfaceOf(records[3]).kind, "assistant");
+    assert.equal(
+      records[3].content.find((part) => part.role === "body").text,
+      "结束后的回答",
+    );
+  });
 });
 
 function pagingHistoryClient(count, pageSize) {
