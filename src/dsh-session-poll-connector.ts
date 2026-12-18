@@ -3,6 +3,7 @@ import {
   INGEST_SCHEMA_VERSION,
   channelRecord,
   type ConnectorCursor,
+  type ContentPart,
   type IngestBatch,
   type IngestRecord,
   type JsonValue,
@@ -34,6 +35,8 @@ export interface DshSurfaceEvent {
   turn?: MessageTurn;
   request_id?: string;
   attrs?: Record<string, JsonValue>;
+  /** Full source object when it does not fit in the bounded payload. */
+  content?: ContentPart[];
   data: { content: Array<{ type: "text"; text: string }> };
 }
 
@@ -241,6 +244,7 @@ export class DshSessionPollConnector {
       native_type: event.native_type,
       purpose: event.purpose,
       attrs: event.attrs,
+      ...(event.content ? { content: event.content } : {}),
       scope_id: this.options.session_id,
       type: event.record_type,
       text: event.data.content.map((part) => part.text).join(""),
@@ -307,6 +311,7 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
   if (!Number.isInteger(event.seq) || event.seq < 0 || !Number.isFinite(event.time)) {
     throw new DshApiError(`DSH event seq or time is invalid: ${event.seq}`);
   }
+  const retained = retainedSource(event);
   return [
     {
       type: classified.type,
@@ -321,7 +326,8 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       activity: classified.activity,
       turn: classified.turn,
       request_id: classified.request_id,
-      attrs: classified.attrs ?? sourceAttrs(event),
+      attrs: classified.attrs ?? retained.attrs,
+      ...(retained.content ? { content: retained.content } : {}),
       data: { content: [{ type: "text", text: classified.text }] },
     },
   ];
@@ -331,7 +337,8 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
  * Keep every source event the host already delivered.
  * Chat text stays a message. Turn boundaries stay thread status.
  * Tools, questions, and types this connector does not interpret stay
- * activity, with the native type and a bounded payload. None of these
+ * activity, with the native type. A short payload stays on the record.
+ * A larger source object stays intact as an attachment. None of these
  * marks prove a final output.
  */
 export function classifyDshHistoryEvent(event: DshHistoryEvent): {
@@ -505,26 +512,48 @@ function nativeLabel(value: string): string {
 }
 
 const SOURCE_PAYLOAD_LIMIT = 8192;
+const SOURCE_ATTACHMENT = "source.json";
 
 function sourceAttrs(event: DshHistoryEvent): Record<string, JsonValue> | undefined {
-  if (event.data === undefined) return undefined;
+  return retainedSource(event).attrs;
+}
+
+/**
+ * A payload that fits stays on the record. A larger one keeps a short preview
+ * and the complete JSON as an attachment. Data that cannot be serialized stays
+ * an explicit gap, with nothing invented in its place.
+ */
+function retainedSource(event: DshHistoryEvent): {
+  attrs?: Record<string, JsonValue>;
+  content?: ContentPart[];
+} {
+  if (event.data === undefined) return {};
   let encoded: string;
   try {
     encoded = JSON.stringify(event.data);
   } catch {
-    return { payload: { retained: false, reason: "unserializable" } };
+    return { attrs: { payload: { retained: false, reason: "unserializable" } } };
   }
-  if (!encoded) return undefined;
+  if (!encoded) return {};
   if (encoded.length <= SOURCE_PAYLOAD_LIMIT) {
-    return { payload: JSON.parse(encoded) as JsonValue };
+    return { attrs: { payload: JSON.parse(encoded) as JsonValue } };
   }
   return {
-    payload: {
-      retained: false,
-      reason: "truncated",
-      bytes: encoded.length,
-      preview: encoded.slice(0, 1024),
+    attrs: {
+      payload: {
+        retained: false,
+        reason: "truncated",
+        bytes: encoded.length,
+        preview: encoded.slice(0, 1024),
+        content_part: SOURCE_ATTACHMENT,
+      },
     },
+    content: [{
+      role: "attachment",
+      media_type: "application/json",
+      source_filename: SOURCE_ATTACHMENT,
+      bytes: Buffer.from(encoded, "utf8"),
+    }],
   };
 }
 

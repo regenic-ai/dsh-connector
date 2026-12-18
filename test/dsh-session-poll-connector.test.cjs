@@ -1024,11 +1024,19 @@ describe("assistant message request identity", () => {
     assert.equal(surfaceOf(user).direction, "outbound");
     assert.equal(surfaceOf(user).purpose, "message");
     assert.equal(user.attrs.payload.attachment.name, "note.txt");
+    assert.equal(user.content.some((part) => part.role === "attachment"), false);
     const tool = result.batch.records[1];
     assert.equal(tool.attrs.payload.retained, false);
     assert.equal(tool.attrs.payload.reason, "truncated");
     assert.equal(tool.attrs.payload.bytes > 8192, true);
     assert.equal(tool.attrs.payload.preview.includes(large.slice(0, 20)), true);
+    assert.equal(tool.attrs.payload.content_part, "source.json");
+    const attachment = tool.content.find((part) => part.role === "attachment");
+    assert.equal(attachment.source_filename, "source.json");
+    assert.equal(attachment.media_type, "application/json");
+    const stored = Buffer.from(attachment.bytes).toString("utf8");
+    assert.equal(stored.includes(large), true);
+    assert.equal(JSON.parse(stored).output, large);
   });
 });
 
