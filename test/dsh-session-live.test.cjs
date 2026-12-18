@@ -119,6 +119,40 @@ describe("DSH mux wait", () => {
     assert.equal(again.batch.records.length, 0);
   });
 
+  it("replays a drained live tool call from history at the same identity", async () => {
+    const hub = new DshSessionLiveHub();
+    const tool = {
+      type: "tool/call",
+      seq: 4,
+      time: 1_724_208_000_400,
+      data: { name: "bash", arguments: "{\"command\":\"ls\"}" },
+    };
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return { events: [tool], hasMore: false };
+        },
+      },
+      {
+        connector_id: "dsh-1",
+        org_id: "local-owner",
+        session_id: "sess-replay",
+        now: () => "2026-09-02T00:00:00.000Z",
+        live: hub,
+      },
+    );
+    hub.offer("sess-replay", tool);
+    const live = await connector.poll({ value: "3" });
+    assert.equal(live.next_cursor, "3");
+    assert.equal(live.batch.records[0].external_id, "sess-replay:4");
+    assert.equal(live.batch.records[0].type, "activity");
+    const replay = await connector.poll({ value: "3" });
+    assert.equal(replay.next_cursor, "4");
+    assert.equal(replay.batch.records.length, 1);
+    assert.equal(replay.batch.records[0].external_id, live.batch.records[0].external_id);
+    assert.equal(replay.batch.records[0].type, "activity");
+  });
+
   it("buffers chunks but notifies waiters only on turn/end and prompt frames", async () => {
     const hub = new DshSessionLiveHub();
     const store = new DshPromptStore();
