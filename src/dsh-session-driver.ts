@@ -502,6 +502,13 @@ export async function answerDshPrompt(
     throw new ChannelDriverError("invalid_config", "DSH prompt_id is invalid");
   }
   const store = dshPromptStoreFor(installation.id);
+  const open = store.list(thread.target).find((item) => item.prompt_id === answer.prompt_id);
+  if (open?.questions.some((question) => question.read_only === true || !question.id)) {
+    throw new ChannelDriverError(
+      "invalid_config",
+      "This question cannot be answered because a required item has no reply id",
+    );
+  }
   const receipt = await dshWebRpcClient(installation, env, extras).respond({
     rpc_id: parsed.rpcId,
     value: dshRespondValue(thread.target, parsed, answer),

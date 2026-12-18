@@ -170,9 +170,9 @@ export function questionPrompt(
   rpcId: string,
   frame: Record<string, unknown>,
 ): ThreadPrompt | undefined {
-  const questions = Array.isArray(frame.questions)
-    ? frame.questions.flatMap((item, index) => mapQuestion(item, index))
-    : [];
+  const questions = settleQuestionIdentity(Array.isArray(frame.questions)
+    ? frame.questions.flatMap((item) => mapQuestion(item))
+    : []);
   if (questions.length === 0) {
     return undefined;
   }
@@ -268,17 +268,33 @@ export function muxFrameFromMessage(message: unknown): {
   return { rpcId, frame: message };
 }
 
+/**
+ * A repeated host id is not a unique reply address.
+ * Those questions stay visible and cannot be submitted. No replacement id is minted.
+ */
+function settleQuestionIdentity<T extends { id?: string }>(
+  questions: readonly T[],
+): Array<Omit<T, "id"> & { id?: string; read_only?: boolean }> {
+  const counts = new Map<string, number>();
+  for (const question of questions) {
+    if (!question.id) continue;
+    counts.set(question.id, (counts.get(question.id) ?? 0) + 1);
+  }
+  return questions.map((question) => {
+    if (question.id && (counts.get(question.id) ?? 0) === 1) return question;
+    const { id: _id, ...rest } = question;
+    return { ...rest, read_only: true };
+  });
+}
+
 function mapQuestion(
   value: unknown,
-  _index: number,
 ): Array<ThreadPrompt["questions"][number] & { presentation?: "plan_review" }> {
   if (!isObject(value)) {
     return [];
   }
   const id = typeof value.id === "string" ? value.id.trim() : "";
-  if (!/^[\x21-\x7e]{1,128}$/.test(id)) {
-    return [];
-  }
+  const usable = /^[\x21-\x7e]{1,128}$/.test(id);
   const prompt =
     (typeof value.question === "string" && value.question.trim()) ||
     (typeof value.header === "string" && value.header.trim()) ||
@@ -312,7 +328,7 @@ function mapQuestion(
     : [];
   return [
     {
-      id,
+      ...(usable ? { id } : { read_only: true as const }),
       prompt,
       ...(options.length > 0 ? { options } : {}),
       ...(value.multiSelect === true || value.multi_select === true
