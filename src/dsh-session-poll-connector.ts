@@ -234,7 +234,7 @@ export class DshSessionPollConnector {
       request_id: event.request_id,
       scope_id: this.options.session_id,
       type:
-        event.activity === "working" || event.turn
+        event.kind === "system" && (event.activity === "working" || event.turn)
           ? "thread_status"
           : "message",
       text: event.data.content.map((part) => part.text).join(""),
@@ -366,12 +366,15 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
     if (!text) {
       return undefined;
     }
+    const index = turnNumber(event.data);
     return {
       type: "assistant/message",
       kind: "assistant",
       direction: "inbound",
       actor_id: "assistant",
       text,
+      // The turn number is identity. It does not make this line a boundary.
+      ...(index !== undefined ? { turn: { state: "ended" as const, index } } : {}),
     };
   }
   if (event.type === "turn/start") {

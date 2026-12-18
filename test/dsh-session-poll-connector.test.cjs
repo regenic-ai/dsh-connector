@@ -792,10 +792,64 @@ describe("DshSessionPollConnector", () => {
     assert.equal(surfaceOf(records[2]).turn.state, "ended");
     assert.equal(surfaceOf(records[2]).turn.index, 2);
     assert.equal(surfaceOf(records[3]).kind, "assistant");
+    assert.equal(surfaceOf(records[3]).turn, undefined);
     assert.equal(
       records[3].content.find((part) => part.role === "body").text,
       "结束后的回答",
     );
+  });
+
+  it("keeps a later poll's turn number and does not invent one", async () => {
+    let events = [
+      { type: "turn/start", seq: 1, time: 1_724_208_004_000, data: { turn: 2 } },
+      {
+        type: "user/message",
+        seq: 2,
+        time: 1_724_208_004_100,
+        data: {
+          content: [{ type: "text", text: "排队的 B" }],
+          source: { kind: "user", rpcId: "prompt-b" },
+        },
+      },
+      {
+        type: "turn/end",
+        seq: 3,
+        time: 1_724_208_004_200,
+        data: { turn: 2, reason: { kind: "completed" } },
+      },
+    ];
+    const connector = new DshSessionPollConnector(
+      { async sessionHistory() { return { hasMore: false, events }; } },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-later",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const first = await connector.poll(null);
+    assert.equal(first.batch.records.some((record) => surfaceOf(record).kind === "assistant"), false);
+    events = [
+      ...events,
+      {
+        type: "assistant/message",
+        seq: 4,
+        time: 1_724_208_004_300,
+        data: { turn: 2, message: { content: [{ type: "text", text: "结束后的回答" }] } },
+      },
+      {
+        type: "assistant/message",
+        seq: 5,
+        time: 1_724_208_004_400,
+        data: { message: { content: [{ type: "text", text: "没有回合号" }] } },
+      },
+    ];
+    const second = await connector.poll({ value: first.next_cursor });
+    const late = second.batch.records.find((record) => record.external_id === "sess-later:4");
+    const unnumbered = second.batch.records.find((record) => record.external_id === "sess-later:5");
+    assert.equal(surfaceOf(late).turn.index, 2);
+    assert.equal(late.content.find((part) => part.role === "body").text, "结束后的回答");
+    assert.equal(surfaceOf(unnumbered).turn, undefined);
   });
 });
 
