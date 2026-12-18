@@ -86,6 +86,9 @@ export const dshTaskExecutor: TaskExecutor = {
       continue: true,
       local_workspace: true,
       wait: true,
+      // Request id and turn number are identity clues. They are not a
+      // verified final-output watermark, so this executor does not prove output.
+      output_proven: false,
     };
   },
 

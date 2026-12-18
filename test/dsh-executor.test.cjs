@@ -47,6 +47,7 @@ describe("dshTaskExecutor", () => {
     assert.equal(dshTaskExecutor.capabilities().prompts, true);
     assert.equal(dshTaskExecutor.capabilities().local_workspace, true);
     assert.equal(dshTaskExecutor.capabilities().wait, true);
+    assert.equal(dshTaskExecutor.capabilities().output_proven, false);
   });
 
   it("loads short history through AGENTS.md and keeps stdin as the current task", async () => {
