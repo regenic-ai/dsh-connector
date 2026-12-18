@@ -41,6 +41,38 @@ describe("DSH thread prompts", () => {
     assert.equal(listed[0].questions[0].options[1].emphasized, true);
     assert.equal(listed[0].questions[0].options[0].emphasized, undefined);
 
+    const partial = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-partial",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-partial",
+        questions: [
+          { question: "No id" },
+          { id: "scope", question: "With id" },
+          { id: "question-1", question: "Host really sent this id" },
+        ],
+      },
+    });
+    store.applyEnvelope(partial.rpcId, partial.frame);
+    const partialPrompt = store.list("sess-partial");
+    assert.equal(partialPrompt.length, 1);
+    assert.deepEqual(
+      partialPrompt[0].questions.map((item) => item.id),
+      ["scope", "question-1"],
+    );
+    const missing = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-missing",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-missing",
+        questions: [{ question: "No id" }],
+      },
+    });
+    store.applyEnvelope(missing.rpcId, missing.frame);
+    assert.equal(store.list("sess-missing").length, 0);
+
     const approval = muxFrameFromMessage({
       type: "approval/requested",
       rpcId: "rpc-a",

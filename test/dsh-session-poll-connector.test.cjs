@@ -199,6 +199,9 @@ describe("DshSessionPollConnector", () => {
                         id: "scope",
                         question: "日报总结的范围是什么？",
                       },
+                      {
+                        question: "这一问没有编号",
+                      },
                     ],
                   }),
                 },
@@ -233,7 +236,9 @@ describe("DshSessionPollConnector", () => {
     assert.match(result.batch.records[2].content[0].text, /日报通过什么方式发送给你？/);
     assert.match(result.batch.records[2].content[0].text, /写入本地文件（推荐）/);
     assert.match(result.batch.records[2].content[0].text, /日报总结的范围是什么？/);
+    assert.match(result.batch.records[2].content[0].text, /这一问没有编号/);
     assert.doesNotMatch(result.batch.records[2].content[0].text, /bash/);
+    assert.deepEqual(surfaceOf(result.batch.records[2]).question_ids, ["channel", "scope"]);
     assert.equal(surfaceActivity(result.batch.records[2]), "awaiting_user");
   });
 

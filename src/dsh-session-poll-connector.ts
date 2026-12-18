@@ -34,6 +34,7 @@ export interface DshSurfaceEvent {
   activity?: ThreadActivity;
   turn?: MessageTurn;
   request_id?: string;
+  question_ids?: string[];
   attrs?: Record<string, JsonValue>;
   /** Full source object when it does not fit in the bounded payload. */
   content?: ContentPart[];
@@ -241,6 +242,7 @@ export class DshSessionPollConnector {
       activity: event.activity,
       turn: event.turn,
       request_id: event.request_id,
+      question_ids: event.question_ids,
       native_type: event.native_type,
       purpose: event.purpose,
       attrs: event.attrs,
@@ -326,6 +328,7 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       activity: classified.activity,
       turn: classified.turn,
       request_id: classified.request_id,
+      ...(classified.question_ids ? { question_ids: classified.question_ids } : {}),
       attrs: classified.attrs ?? retained.attrs,
       ...(retained.content ? { content: retained.content } : {}),
       data: { content: [{ type: "text", text: classified.text }] },
@@ -353,6 +356,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   activity?: ThreadActivity;
   turn?: MessageTurn;
   request_id?: string;
+  question_ids?: string[];
   attrs?: Record<string, JsonValue>;
 } {
   if (event.type === "user/message") {
@@ -450,6 +454,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   if (event.type === "tool/call") {
     const text = askUserQuestionText(event.data);
     if (text) {
+      const questionIds = askUserQuestionIds(event.data);
       return {
         type: "assistant/message",
         record_type: "message",
@@ -460,6 +465,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         actor_id: "assistant",
         activity: "awaiting_user",
         text,
+        ...(questionIds ? { question_ids: questionIds } : {}),
         attrs: sourceAttrs(event),
       };
     }
@@ -703,6 +709,33 @@ function userMessageFromData(data: unknown): unknown {
 
 function assistantMessageFromData(data: unknown): unknown {
   return isObject(data) ? data.message : undefined;
+}
+
+function askUserQuestionIds(data: unknown): string[] | undefined {
+  const questions = askUserQuestions(data);
+  if (!questions) return undefined;
+  const ids: string[] = [];
+  for (const question of questions) {
+    if (!isObject(question) || typeof question.id !== "string") continue;
+    const id = question.id.trim();
+    if (!/^[\x21-\x7e]{1,128}$/.test(id) || ids.includes(id)) continue;
+    ids.push(id);
+  }
+  return ids.length > 0 ? ids : undefined;
+}
+
+function askUserQuestions(data: unknown): unknown[] | undefined {
+  if (!isObject(data) || data.name !== "ask_user_question") return undefined;
+  let parsed: unknown = data.arguments;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isObject(parsed) || !Array.isArray(parsed.questions)) return undefined;
+  return parsed.questions;
 }
 
 function askUserQuestionText(data: unknown): string | undefined {

@@ -270,13 +270,15 @@ export function muxFrameFromMessage(message: unknown): {
 
 function mapQuestion(
   value: unknown,
-  index: number,
+  _index: number,
 ): Array<ThreadPrompt["questions"][number] & { presentation?: "plan_review" }> {
   if (!isObject(value)) {
     return [];
   }
-  const id =
-    (typeof value.id === "string" && value.id.trim()) || `question-${index + 1}`;
+  const id = typeof value.id === "string" ? value.id.trim() : "";
+  if (!/^[\x21-\x7e]{1,128}$/.test(id)) {
+    return [];
+  }
   const prompt =
     (typeof value.question === "string" && value.question.trim()) ||
     (typeof value.header === "string" && value.header.trim()) ||
