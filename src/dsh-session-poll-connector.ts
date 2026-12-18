@@ -321,7 +321,7 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       activity: classified.activity,
       turn: classified.turn,
       request_id: classified.request_id,
-      attrs: classified.attrs,
+      attrs: classified.attrs ?? sourceAttrs(event),
       data: { content: [{ type: "text", text: classified.text }] },
     },
   ];
@@ -507,24 +507,25 @@ function nativeLabel(value: string): string {
 const SOURCE_PAYLOAD_LIMIT = 8192;
 
 function sourceAttrs(event: DshHistoryEvent): Record<string, JsonValue> | undefined {
-  const payload = boundedJson(event.data);
-  return payload === undefined ? undefined : { payload };
-}
-
-function boundedJson(value: unknown): JsonValue | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
+  if (event.data === undefined) return undefined;
   let encoded: string;
   try {
-    encoded = JSON.stringify(value);
+    encoded = JSON.stringify(event.data);
   } catch {
-    return undefined;
+    return { payload: { retained: false, reason: "unserializable" } };
   }
-  if (!encoded || encoded.length > SOURCE_PAYLOAD_LIMIT) {
-    return undefined;
+  if (!encoded) return undefined;
+  if (encoded.length <= SOURCE_PAYLOAD_LIMIT) {
+    return { payload: JSON.parse(encoded) as JsonValue };
   }
-  return JSON.parse(encoded) as JsonValue;
+  return {
+    payload: {
+      retained: false,
+      reason: "truncated",
+      bytes: encoded.length,
+      preview: encoded.slice(0, 1024),
+    },
+  };
 }
 
 function appendWorkingMarker(

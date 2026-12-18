@@ -976,7 +976,59 @@ describe("assistant message request identity", () => {
     );
     const result = await connector.poll(null);
     assert.equal(surfaceOf(result.batch.records[0]).request_id, "prompt-a");
+    assert.equal(surfaceOf(result.batch.records[0]).kind, "assistant");
+    assert.equal(surfaceOf(result.batch.records[0]).direction, "inbound");
     assert.equal(surfaceOf(result.batch.records[1]).request_id, undefined);
+    assert.equal(result.batch.records[0].attrs.payload.source.rpcId, "prompt-a");
+    assert.equal(result.batch.records[0].attrs.payload.message.content[0].text, "已核对");
+  });
+
+  it("keeps a mixed message payload and records when a large payload does not fit", async () => {
+    const large = "x".repeat(9000);
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              {
+                type: "user/message",
+                seq: 1,
+                time: 1,
+                data: {
+                  content: [{ type: "text", text: "带附件" }],
+                  source: { kind: "user", rpcId: "prompt-a" },
+                  attachment: { name: "note.txt" },
+                },
+              },
+              {
+                type: "tool/call",
+                seq: 2,
+                time: 2,
+                data: { name: "bash", output: large },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-size",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    const user = result.batch.records[0];
+    assert.equal(surfaceOf(user).kind, "user");
+    assert.equal(surfaceOf(user).direction, "outbound");
+    assert.equal(surfaceOf(user).purpose, "message");
+    assert.equal(user.attrs.payload.attachment.name, "note.txt");
+    const tool = result.batch.records[1];
+    assert.equal(tool.attrs.payload.retained, false);
+    assert.equal(tool.attrs.payload.reason, "truncated");
+    assert.equal(tool.attrs.payload.bytes > 8192, true);
+    assert.equal(tool.attrs.payload.preview.includes(large.slice(0, 20)), true);
   });
 });
 
