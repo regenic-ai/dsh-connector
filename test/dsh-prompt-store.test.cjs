@@ -41,6 +41,76 @@ describe("DSH thread prompts", () => {
     assert.equal(listed[0].questions[0].options[1].emphasized, true);
     assert.equal(listed[0].questions[0].options[0].emphasized, undefined);
 
+    const partial = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-partial",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-partial",
+        questions: [
+          { question: "No id" },
+          { id: "scope", question: "With id" },
+          { id: "question-1", question: "Host really sent this id" },
+        ],
+      },
+    });
+    store.applyEnvelope(partial.rpcId, partial.frame);
+    const partialPrompt = store.list("sess-partial");
+    assert.equal(partialPrompt.length, 1);
+    assert.equal(partialPrompt[0].questions[0].prompt, "No id");
+    assert.equal(partialPrompt[0].questions[0].id, undefined);
+    assert.equal(partialPrompt[0].questions[0].read_only, true);
+    assert.deepEqual(
+      partialPrompt[0].questions.filter((item) => item.id).map((item) => item.id),
+      ["scope", "question-1"],
+    );
+    const repeated = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-repeated",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-repeated",
+        questions: [
+          { id: "scope", question: "第一处" },
+          { id: "scope", question: "第二处" },
+        ],
+      },
+    });
+    store.applyEnvelope(repeated.rpcId, repeated.frame);
+    const repeatedPrompt = store.list("sess-repeated");
+    assert.equal(repeatedPrompt.length, 1);
+    assert.deepEqual(repeatedPrompt[0].questions.map((item) => item.prompt), ["第一处", "第二处"]);
+    assert.equal(repeatedPrompt[0].questions.every((item) => item.read_only === true && item.id === undefined), true);
+    const other = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-other",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-other",
+        questions: [{ id: "channel", question: "另一问" }],
+      },
+    });
+    store.applyEnvelope(other.rpcId, other.frame);
+    store.applyEnvelope("done-partial", { type: "question/resolved", sessionId: "sess-partial", questionRpcId: "rpc-partial" });
+    assert.equal(store.list("sess-partial").length, 0);
+    assert.equal(store.list("sess-other").length, 1);
+    assert.equal(store.list("sess-other")[0].questions[0].id, "channel");
+    const missing = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-missing",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-missing",
+        questions: [{ question: "No id" }],
+      },
+    });
+    store.applyEnvelope(missing.rpcId, missing.frame);
+    const missingPrompt = store.list("sess-missing");
+    assert.equal(missingPrompt.length, 1);
+    assert.equal(missingPrompt[0].questions[0].prompt, "No id");
+    assert.equal(missingPrompt[0].questions[0].read_only, true);
+    assert.equal(missingPrompt[0].questions[0].id, undefined);
+
     const approval = muxFrameFromMessage({
       type: "approval/requested",
       rpcId: "rpc-a",
@@ -244,5 +314,54 @@ describe("DSH thread prompts", () => {
     assert.equal(calls[0].body.type, "client-response");
     assert.equal(store.list("sess-1").length, 0);
     dropDshPromptStore("dsh-1");
+  });
+
+  it("refuses a prompt that still has a question without a reply id", async () => {
+    dropDshPromptStore("dsh-ro");
+    const store = dshPromptStoreFor("dsh-ro");
+    const frame = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-mixed",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-mixed",
+        questions: [
+          { id: "scope", question: "可以答" },
+          { question: "这道不能提交" },
+        ],
+      },
+    });
+    store.applyEnvelope(frame.rpcId, frame.frame);
+    const calls = [];
+    await assert.rejects(answerDshPrompt(
+      { id: "dsh-ro", config: { transport: "web", base_url: "http://127.0.0.1:3080" } },
+      { source: "dsh", target: "sess-mixed" },
+      {
+        prompt_id: questionPromptId("rpc-mixed"),
+        answers: [{ id: "scope", selected: ["好"] }],
+      },
+      {},
+      {
+        async fetch(url, init) {
+          calls.push({ url, body: JSON.parse(init.body) });
+          return { ok: true, status: 200, async json() { return { accepted: true }; } };
+        },
+      },
+    ), { code: "invalid_config", message: /no reply id/ });
+    assert.equal(calls.length, 0);
+    assert.equal(store.list("sess-mixed").length, 1);
+    const other = muxFrameFromMessage({
+      type: "server-request",
+      rpcId: "rpc-open",
+      method: "question/requested",
+      payload: {
+        sessionId: "sess-open",
+        questions: [{ id: "channel", question: "另一问" }],
+      },
+    });
+    store.applyEnvelope(other.rpcId, other.frame);
+    assert.equal(store.list("sess-open").length, 1);
+    assert.equal(store.list("sess-mixed").length, 1);
+    dropDshPromptStore("dsh-ro");
   });
 });

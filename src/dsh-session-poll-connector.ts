@@ -3,10 +3,13 @@ import {
   INGEST_SCHEMA_VERSION,
   channelRecord,
   type ConnectorCursor,
+  type ContentPart,
   type IngestBatch,
   type IngestRecord,
+  type JsonValue,
   type MessageDirection,
   type MessageKind,
+  type MessagePurpose,
   type MessageTurn,
   type PollResult,
   type SyncPollHint,
@@ -20,6 +23,9 @@ export const DSH_MAX_HISTORY_PAGES = 100;
 
 export interface DshSurfaceEvent {
   type: "user/message" | "assistant/message";
+  record_type: "message" | "thread_status" | "activity";
+  purpose: MessagePurpose;
+  native_type?: string;
   kind: MessageKind;
   direction: MessageDirection;
   seq: number;
@@ -27,6 +33,11 @@ export interface DshSurfaceEvent {
   actor_id: string;
   activity?: ThreadActivity;
   turn?: MessageTurn;
+  request_id?: string;
+  question_ids?: string[];
+  attrs?: Record<string, JsonValue>;
+  /** Full source object when it does not fit in the bounded payload. */
+  content?: ContentPart[];
   data: { content: Array<{ type: "text"; text: string }> };
 }
 
@@ -230,11 +241,14 @@ export class DshSessionPollConnector {
       actor_id: event.actor_id,
       activity: event.activity,
       turn: event.turn,
+      request_id: event.request_id,
+      question_ids: event.question_ids,
+      native_type: event.native_type,
+      purpose: event.purpose,
+      attrs: event.attrs,
+      ...(event.content ? { content: event.content } : {}),
       scope_id: this.options.session_id,
-      type:
-        event.activity === "working" || event.turn
-          ? "thread_status"
-          : "message",
+      type: event.record_type,
       text: event.data.content.map((part) => part.text).join(""),
     });
   }
@@ -299,9 +313,13 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
   if (!Number.isInteger(event.seq) || event.seq < 0 || !Number.isFinite(event.time)) {
     throw new DshApiError(`DSH event seq or time is invalid: ${event.seq}`);
   }
+  const retained = retainedSource(event);
   return [
     {
       type: classified.type,
+      record_type: classified.record_type,
+      purpose: classified.purpose,
+      native_type: classified.native_type,
       kind: classified.kind,
       direction: classified.direction,
       seq: event.seq,
@@ -309,105 +327,240 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       actor_id: classified.actor_id,
       activity: classified.activity,
       turn: classified.turn,
+      request_id: classified.request_id,
+      ...(classified.question_ids ? { question_ids: classified.question_ids } : {}),
+      attrs: classified.attrs ?? retained.attrs,
+      ...(retained.content ? { content: retained.content } : {}),
       data: { content: [{ type: "text", text: classified.text }] },
     },
   ];
 }
 
 /**
- * Mirror DeepSeek Harness conversation nodes:
- * `user/message` + source.kind=user → You;
- * other `user/message` sources (plugin inject) → Runtime;
- * `assistant/message` with a text block → DSH Agent.
- * `tool/call` `ask_user_question` → DSH Agent (the confirmation prompt).
- * Reasoning / other tool-call-only assistant steps are not a visible reply.
+ * Keep every source event the host already delivered.
+ * Chat text stays a message. Turn boundaries stay thread status.
+ * Tools, questions, and types this connector does not interpret stay
+ * activity, with the native type. A short payload stays on the record.
+ * A larger source object stays intact as an attachment. None of these
+ * marks prove a final output.
  */
 export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   type: "user/message" | "assistant/message";
+  record_type: "message" | "thread_status" | "activity";
+  purpose: MessagePurpose;
+  native_type: string;
   kind: MessageKind;
   direction: MessageDirection;
   actor_id: string;
   text: string;
   activity?: ThreadActivity;
   turn?: MessageTurn;
-} | undefined {
+  request_id?: string;
+  question_ids?: string[];
+  attrs?: Record<string, JsonValue>;
+} {
   if (event.type === "user/message") {
     const text = extractTextBlocks(userMessageFromData(event.data));
-    if (!text) {
-      return undefined;
-    }
     const sourceKind = sourceKindFrom(event.data);
+    const requestId = sourceRequestId(event.data);
+    if (!text) {
+      return {
+        ...sourceFact(event, "unknown", "user/message"),
+        actor_id: sourceKind || "user",
+        ...(requestId ? { request_id: requestId } : {}),
+      };
+    }
     if (sourceKind && sourceKind !== "user") {
       return {
         type: "user/message",
+        record_type: "message",
+        purpose: "message",
+        native_type: event.type,
         kind: "system",
         direction: "inbound",
         actor_id: sourceKind,
         text,
+        ...(requestId ? { request_id: requestId } : {}),
       };
     }
     return {
       type: "user/message",
+      record_type: "message",
+      purpose: "message",
+      native_type: event.type,
       kind: "user",
       direction: "outbound",
       actor_id: sourceKind || "user",
       text,
+      ...(requestId ? { request_id: requestId } : {}),
     };
   }
   if (event.type === "assistant/message") {
     const text = extractTextBlocks(assistantMessageFromData(event.data));
     if (!text) {
-      return undefined;
+      return sourceFact(event, "unknown", "assistant/message");
     }
+    const index = turnNumber(event.data);
+    const requestId = sourceRequestId(event.data);
     return {
       type: "assistant/message",
+      record_type: "message",
+      purpose: "message",
+      native_type: event.type,
       kind: "assistant",
       direction: "inbound",
       actor_id: "assistant",
       text,
+      // The turn number names the line. Only turn/end closes the turn.
+      ...(index !== undefined ? { turn: { index } } : {}),
+      // Only an id the host already put on this line. Absence stays unassociated.
+      ...(requestId ? { request_id: requestId } : {}),
     };
   }
   if (event.type === "turn/start") {
     return {
       type: "assistant/message",
+      record_type: "thread_status",
+      purpose: "status",
+      native_type: event.type,
       kind: "system",
       direction: "inbound",
       actor_id: "assistant",
       text: "Still working.",
       activity: "working",
-      turn: { state: "open" },
+      turn: nativeTurn("open", event.data),
+      attrs: sourceAttrs(event),
     };
   }
   if (event.type === "turn/end") {
     const reason = turnEndReasonKind(event.data);
     return {
       type: "assistant/message",
+      record_type: "thread_status",
+      purpose: "status",
+      native_type: event.type,
       kind: "system",
       direction: "inbound",
       actor_id: "assistant",
       text: "",
       turn: {
-        state: "ended",
+        ...nativeTurn("ended", event.data),
         ok: reason === "completed" || reason === "max-tokens",
         ...(reason ? { reason } : {}),
       },
+      attrs: sourceAttrs(event),
     };
   }
   if (event.type === "tool/call") {
     const text = askUserQuestionText(event.data);
-    if (!text) {
-      return undefined;
+    if (text) {
+      const questionIds = askUserQuestionIds(event.data);
+      return {
+        type: "assistant/message",
+        record_type: "message",
+        purpose: "question",
+        native_type: event.type,
+        kind: "assistant",
+        direction: "inbound",
+        actor_id: "assistant",
+        activity: "awaiting_user",
+        text,
+        ...(questionIds ? { question_ids: questionIds } : {}),
+        attrs: sourceAttrs(event),
+      };
     }
-    return {
-      type: "assistant/message",
-      kind: "assistant",
-      direction: "inbound",
-      actor_id: "assistant",
-      activity: "awaiting_user",
-      text,
-    };
+    return sourceFact(event, "tool", toolLabel(event.data));
   }
-  return undefined;
+  return sourceFact(event, "unknown", nativeLabel(event.type));
+}
+
+function sourceFact(
+  event: DshHistoryEvent,
+  purpose: MessagePurpose,
+  text: string,
+): {
+  type: "assistant/message";
+  record_type: "activity";
+  purpose: MessagePurpose;
+  native_type: string;
+  kind: "system";
+  direction: "inbound";
+  actor_id: string;
+  text: string;
+  attrs?: Record<string, JsonValue>;
+} {
+  return {
+    type: "assistant/message",
+    record_type: "activity",
+    purpose,
+    native_type: nativeLabel(event.type),
+    kind: "system",
+    direction: "inbound",
+    actor_id: "assistant",
+    text,
+    attrs: sourceAttrs(event),
+  };
+}
+
+function toolLabel(data: unknown): string {
+  if (isObject(data) && typeof data.name === "string" && data.name.trim().length > 0) {
+    return nativeLabel(data.name.trim());
+  }
+  return "tool/call";
+}
+
+function nativeLabel(value: string): string {
+  const trimmed = value.trim();
+  if (!/^[\x21-\x7e]{1,128}$/.test(trimmed)) {
+    return "unknown";
+  }
+  return trimmed;
+}
+
+const SOURCE_PAYLOAD_LIMIT = 8192;
+const SOURCE_ATTACHMENT = "source.json";
+
+function sourceAttrs(event: DshHistoryEvent): Record<string, JsonValue> | undefined {
+  return retainedSource(event).attrs;
+}
+
+/**
+ * A payload that fits stays on the record. A larger one keeps a short preview
+ * and the complete JSON as an attachment. Data that cannot be serialized stays
+ * an explicit gap, with nothing invented in its place.
+ */
+function retainedSource(event: DshHistoryEvent): {
+  attrs?: Record<string, JsonValue>;
+  content?: ContentPart[];
+} {
+  if (event.data === undefined) return {};
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(event.data);
+  } catch {
+    return { attrs: { payload: { retained: false, reason: "unserializable" } } };
+  }
+  if (!encoded) return {};
+  if (encoded.length <= SOURCE_PAYLOAD_LIMIT) {
+    return { attrs: { payload: JSON.parse(encoded) as JsonValue } };
+  }
+  return {
+    attrs: {
+      payload: {
+        retained: false,
+        reason: "truncated",
+        bytes: encoded.length,
+        preview: encoded.slice(0, 1024),
+        content_part: SOURCE_ATTACHMENT,
+      },
+    },
+    content: [{
+      role: "attachment",
+      media_type: "application/json",
+      source_filename: SOURCE_ATTACHMENT,
+      bytes: Buffer.from(encoded, "utf8"),
+    }],
+  };
 }
 
 function appendWorkingMarker(
@@ -425,6 +578,11 @@ function appendWorkingMarker(
   }
   if (boundary?.type === "turn/start") {
     if (!latestVisible) {
+      return surface;
+    }
+    // The latest host event is already ingested. Do not mint a second
+    // status row on its seq.
+    if (latestVisible.seq >= latest.seq) {
       return surface;
     }
     if (
@@ -463,15 +621,38 @@ function lastTurnBoundary(raw: DshHistoryEvent[]): DshHistoryEvent | undefined {
 function workingMarker(latest: DshHistoryEvent): DshSurfaceEvent {
   return {
     type: "assistant/message",
+    record_type: "thread_status",
+    purpose: "status",
     kind: "system",
     direction: "inbound",
     seq: latest.seq,
     time: latest.time,
     actor_id: "assistant",
     activity: "working",
-    turn: { state: "open" },
+    turn: { state: "open", synthetic: true },
     data: { content: [{ type: "text", text: "Still working." }] },
   };
+}
+
+function nativeTurn(state: "open" | "ended", data: unknown): MessageTurn {
+  const index = turnNumber(data);
+  return {
+    state,
+    ...(index !== undefined ? { index } : {}),
+  };
+}
+
+function turnNumber(data: unknown): number | undefined {
+  if (!isObject(data) || typeof data.turn !== "number") return undefined;
+  if (!Number.isInteger(data.turn) || data.turn < 0 || data.turn > 1_000_000_000) return undefined;
+  return data.turn;
+}
+
+function sourceRequestId(data: unknown): string | undefined {
+  if (!isObject(data) || !isObject(data.source) || typeof data.source.rpcId !== "string") {
+    return undefined;
+  }
+  return /^[\x21-\x7e]{1,128}$/.test(data.source.rpcId) ? data.source.rpcId : undefined;
 }
 
 function turnEndReasonKind(data: unknown): string | undefined {
@@ -528,6 +709,33 @@ function userMessageFromData(data: unknown): unknown {
 
 function assistantMessageFromData(data: unknown): unknown {
   return isObject(data) ? data.message : undefined;
+}
+
+function askUserQuestionIds(data: unknown): string[] | undefined {
+  const questions = askUserQuestions(data);
+  if (!questions) return undefined;
+  const ids: string[] = [];
+  for (const question of questions) {
+    if (!isObject(question) || typeof question.id !== "string") continue;
+    const id = question.id.trim();
+    if (!/^[\x21-\x7e]{1,128}$/.test(id) || ids.includes(id)) continue;
+    ids.push(id);
+  }
+  return ids.length > 0 ? ids : undefined;
+}
+
+function askUserQuestions(data: unknown): unknown[] | undefined {
+  if (!isObject(data) || data.name !== "ask_user_question") return undefined;
+  let parsed: unknown = data.arguments;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isObject(parsed) || !Array.isArray(parsed.questions)) return undefined;
+  return parsed.questions;
 }
 
 function askUserQuestionText(data: unknown): string | undefined {

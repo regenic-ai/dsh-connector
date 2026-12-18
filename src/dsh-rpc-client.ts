@@ -46,6 +46,8 @@ export interface DshSessionPromptInput {
   sessionId: string;
   text?: string;
   content?: DshPromptPart[];
+  /** Client id DSH persists on the accepted user message. Omitted ids are minted here. */
+  requestId?: string;
 }
 
 export interface DshSessionListPage {
@@ -172,7 +174,7 @@ export class DshWebRpcClient {
     accepted: true;
     rpc_id: string;
   }> {
-    const requestId = this.createId();
+    const requestId = suppliedPromptRequestId(input.requestId) ?? this.createId();
     await this.call("session/prompt", {
       request: {
         requestId,
@@ -522,6 +524,15 @@ function parseSessionListPage(value: unknown): DshSessionListPage {
     next_cursor: nextCursor,
     has_more: page.hasMore === true || page.has_more === true || Boolean(nextCursor),
   };
+}
+
+function suppliedPromptRequestId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const id = value.trim();
+  if (!/^[\x21-\x7e]{1,128}$/.test(id)) {
+    throw new DshApiError("DSH requestId must be 1-128 visible ASCII characters", "bad-request");
+  }
+  return id;
 }
 
 function createdSessionId(value: unknown): string | undefined {

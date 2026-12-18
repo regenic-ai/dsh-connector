@@ -134,11 +134,19 @@ describe("DshSessionPollConnector", () => {
       [
         ["sess-web:1", "user", "user", ["outbound"]],
         ["sess-web:2", "plugin", "system", ["inbound"]],
+        ["sess-web:3", "assistant", "system", ["inbound"]],
+        ["sess-web:4", "assistant", "system", ["inbound"]],
         ["sess-web:5", "assistant", "assistant", ["inbound"]],
       ],
     );
-    assert.match(result.batch.records[2].content[0].text, /ready to ship/);
-    assert.doesNotMatch(result.batch.records[2].content[0].text, /Ready to answer/);
+    assert.equal(result.batch.records[2].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[2]).purpose, "unknown");
+    assert.equal(result.batch.records[3].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[3]).native_type, "assistant/chunk");
+    assert.equal(result.batch.records[3].attrs.payload.chunk.text, "ignore");
+    assert.equal(result.batch.records[4].type, "message");
+    assert.match(result.batch.records[4].content[0].text, /ready to ship/);
+    assert.doesNotMatch(result.batch.records[4].content[0].text, /Ready to answer/);
   });
 
   it("surfaces ask_user_question tool calls as assistant prompts", async () => {
@@ -191,6 +199,9 @@ describe("DshSessionPollConnector", () => {
                         id: "scope",
                         question: "日报总结的范围是什么？",
                       },
+                      {
+                        question: "这一问没有编号",
+                      },
                     ],
                   }),
                 },
@@ -211,18 +222,24 @@ describe("DshSessionPollConnector", () => {
     assert.deepEqual(
       result.batch.records.map((record) => [
         record.external_id,
+        record.type,
         surfaceKind(record),
+        surfaceOf(record).purpose,
       ]),
       [
-        ["sess-ask:10", "assistant"],
-        ["sess-ask:12", "assistant"],
+        ["sess-ask:10", "message", "assistant", "message"],
+        ["sess-ask:11", "activity", "system", "tool"],
+        ["sess-ask:12", "message", "assistant", "question"],
       ],
     );
-    assert.match(result.batch.records[1].content[0].text, /日报通过什么方式发送给你？/);
-    assert.match(result.batch.records[1].content[0].text, /写入本地文件（推荐）/);
-    assert.match(result.batch.records[1].content[0].text, /日报总结的范围是什么？/);
-    assert.doesNotMatch(result.batch.records[1].content[0].text, /bash/);
-    assert.equal(surfaceActivity(result.batch.records[1]), "awaiting_user");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "tool/call");
+    assert.match(result.batch.records[2].content[0].text, /日报通过什么方式发送给你？/);
+    assert.match(result.batch.records[2].content[0].text, /写入本地文件（推荐）/);
+    assert.match(result.batch.records[2].content[0].text, /日报总结的范围是什么？/);
+    assert.match(result.batch.records[2].content[0].text, /这一问没有编号/);
+    assert.doesNotMatch(result.batch.records[2].content[0].text, /bash/);
+    assert.deepEqual(surfaceOf(result.batch.records[2]).question_ids, ["channel", "scope"]);
+    assert.equal(surfaceActivity(result.batch.records[2]), "awaiting_user");
   });
 
   it("does not invent a working conversation when nothing is visible", async () => {
@@ -254,8 +271,14 @@ describe("DshSessionPollConnector", () => {
     );
 
     const result = await connector.poll(null);
-    assert.deepEqual(result.batch.records, []);
-    // Invisible-only history still advances past the walked seqs.
+    assert.equal(result.batch.records.length, 1);
+    assert.equal(result.batch.records[0].external_id, "sess-empty:2");
+    assert.equal(result.batch.records[0].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[0]).purpose, "tool");
+    assert.equal(surfaceOf(result.batch.records[0]).native_type, "tool/call");
+    assert.equal(result.batch.records[0].type === "message", false);
+    assert.doesNotMatch(result.batch.records[0].content[0].text, /Still working/);
+    // The tool fact advances past the walked seqs and is not a session end.
     assert.equal(result.next_cursor, "2");
   });
 
@@ -279,7 +302,7 @@ describe("DshSessionPollConnector", () => {
     assert.equal(result.next_cursor, "-1");
   });
 
-  it("marks invisible labor as a working thread status", async () => {
+  it("keeps a tool call instead of inventing a working status", async () => {
     const connector = new DshSessionPollConnector(
       {
         async sessionHistory() {
@@ -326,13 +349,16 @@ describe("DshSessionPollConnector", () => {
       ]),
       [
         ["sess-work:1", "message", "user", undefined],
-        ["sess-work:2", "thread_status", "system", "working"],
+        ["sess-work:2", "activity", "system", undefined],
       ],
     );
-    assert.match(result.batch.records[1].content[0].text, /Still working/);
+    assert.equal(surfaceOf(result.batch.records[1]).purpose, "tool");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "tool/call");
+    assert.equal(surfaceOf(result.batch.records[1]).turn, undefined);
+    assert.doesNotMatch(result.batch.records[1].content[0].text, /Still working/);
   });
 
-  it("marks an in-progress chunk as working when it is the latest event", async () => {
+  it("keeps a message increment without turning it into a working status", async () => {
     const connector = new DshSessionPollConnector(
       {
         async sessionHistory() {
@@ -375,9 +401,13 @@ describe("DshSessionPollConnector", () => {
       ]),
       [
         ["sess-chunk:3", "message", undefined],
-        ["sess-chunk:4", "thread_status", "working"],
+        ["sess-chunk:4", "activity", undefined],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[1]).purpose, "unknown");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "assistant/chunk");
+    assert.equal(result.batch.records[1].attrs.payload.chunk.text, "Deep diving");
+    assert.equal(result.batch.records[1].type === "message", false);
   });
 
   it("does not add a working marker when invisible labor follows a visible reply", async () => {
@@ -436,8 +466,11 @@ describe("DshSessionPollConnector", () => {
       [
         ["sess-replied:1", "message", "user", undefined],
         ["sess-replied:2", "message", "assistant", undefined],
+        ["sess-replied:3", "activity", "system", undefined],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[2]).purpose, "tool");
+    assert.equal(result.batch.records.some((record) => record.type === "thread_status"), false);
   });
 
   it("does not add a working marker after a visible assistant reply", async () => {
@@ -480,8 +513,15 @@ describe("DshSessionPollConnector", () => {
         surfaceKind(record),
         surfaceActivity(record),
       ]),
-      [["sess-done:8", "assistant", undefined]],
+      [
+        ["sess-done:7", "system", undefined],
+        ["sess-done:8", "assistant", undefined],
+      ],
     );
+    assert.equal(result.batch.records[0].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[0]).purpose, "unknown");
+    assert.equal(surfaceOf(result.batch.records[0]).native_type, "assistant/reasoning");
+    assert.equal(result.batch.records[1].type, "message");
   });
 
   it("maps DSH turn/start and turn/end as thread status, not speech", async () => {
@@ -503,7 +543,7 @@ describe("DshSessionPollConnector", () => {
                 time: 1_724_208_004_100,
                 data: {
                   content: [{ type: "text", text: "Approve travel" }],
-                  source: { kind: "user" },
+                  source: { kind: "user", rpcId: "req-turn-1" },
                 },
               },
               {
@@ -565,10 +605,15 @@ describe("DshSessionPollConnector", () => {
         ["sess-turn:1", "thread_status", "system", "working", "open", undefined],
         ["sess-turn:2", "message", "user", undefined, undefined, undefined],
         ["sess-turn:3", "message", "assistant", undefined, undefined, undefined],
+        ["sess-turn:4", "activity", "system", undefined, undefined, undefined],
         ["sess-turn:5", "message", "assistant", undefined, undefined, undefined],
         ["sess-turn:6", "thread_status", "system", undefined, "ended", "completed"],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[0]).turn.index, 1);
+    assert.equal(surfaceOf(result.batch.records[0]).turn.synthetic, undefined);
+    assert.equal(surfaceOf(result.batch.records[1]).request_id, "req-turn-1");
+    assert.equal(surfaceOf(result.batch.records.at(-1)).turn.index, 1);
   });
 
   it("does not ask session projections while translating history", async () => {
@@ -617,6 +662,7 @@ describe("DshSessionPollConnector", () => {
                 seq: 2,
                 time: 1_724_208_005_100,
                 data: {
+                  turn: 1,
                   message: { content: [{ type: "text", text: "Checking." }] },
                 },
               },
@@ -642,10 +688,18 @@ describe("DshSessionPollConnector", () => {
     );
 
     const result = await connector.poll(null);
+    const start = result.batch.records[0];
     const last = result.batch.records[result.batch.records.length - 1];
-    assert.equal(last.type, "thread_status");
-    assert.equal(surfaceActivity(last), "working");
-    assert.equal(surfaceOf(last).turn.state, "open");
+    assert.equal(start.type, "thread_status");
+    assert.equal(surfaceActivity(start), "working");
+    assert.equal(surfaceOf(start).turn.state, "open");
+    assert.equal(surfaceOf(start).turn.synthetic, undefined);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.index, 1);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.state, undefined);
+    assert.equal(last.type, "activity");
+    assert.equal(surfaceOf(last).purpose, "tool");
+    assert.equal(surfaceOf(last).native_type, "tool/call");
+    assert.equal(last.external_id === start.external_id, false);
   });
 
   it("only accepts events after the committed seq cursor", async () => {
@@ -733,6 +787,119 @@ describe("DshSessionPollConnector", () => {
       next_cursor: "1",
     });
   });
+
+  it("keeps assistant text that arrives after turn/end in order", async () => {
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              { type: "turn/start", seq: 1, time: 1_724_208_004_000, data: { turn: 2 } },
+              {
+                type: "user/message",
+                seq: 2,
+                time: 1_724_208_004_100,
+                data: {
+                  content: [{ type: "text", text: "排队的 B" }],
+                  source: { kind: "user", rpcId: "prompt-b" },
+                },
+              },
+              {
+                type: "turn/end",
+                seq: 3,
+                time: 1_724_208_004_200,
+                data: { turn: 2, reason: { kind: "completed" } },
+              },
+              {
+                type: "assistant/message",
+                seq: 4,
+                time: 1_724_208_004_300,
+                data: { message: { content: [{ type: "text", text: "结束后的回答" }] } },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-late",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    const records = result.batch.records;
+    assert.deepEqual(records.map((record) => record.external_id), [
+      "sess-late:1",
+      "sess-late:2",
+      "sess-late:3",
+      "sess-late:4",
+    ]);
+    assert.equal(surfaceOf(records[1]).request_id, "prompt-b");
+    assert.equal(surfaceOf(records[2]).turn.state, "ended");
+    assert.equal(surfaceOf(records[2]).turn.index, 2);
+    assert.equal(surfaceOf(records[3]).kind, "assistant");
+    assert.equal(surfaceOf(records[3]).turn, undefined);
+    assert.equal(
+      records[3].content.find((part) => part.role === "body").text,
+      "结束后的回答",
+    );
+  });
+
+  it("keeps a later poll's turn number and does not invent one", async () => {
+    let events = [
+      { type: "turn/start", seq: 1, time: 1_724_208_004_000, data: { turn: 2 } },
+      {
+        type: "user/message",
+        seq: 2,
+        time: 1_724_208_004_100,
+        data: {
+          content: [{ type: "text", text: "排队的 B" }],
+          source: { kind: "user", rpcId: "prompt-b" },
+        },
+      },
+      {
+        type: "turn/end",
+        seq: 3,
+        time: 1_724_208_004_200,
+        data: { turn: 2, reason: { kind: "completed" } },
+      },
+    ];
+    const connector = new DshSessionPollConnector(
+      { async sessionHistory() { return { hasMore: false, events }; } },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-later",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const first = await connector.poll(null);
+    assert.equal(first.batch.records.some((record) => surfaceOf(record).kind === "assistant"), false);
+    events = [
+      ...events,
+      {
+        type: "assistant/message",
+        seq: 4,
+        time: 1_724_208_004_300,
+        data: { turn: 2, message: { content: [{ type: "text", text: "结束后的回答" }] } },
+      },
+      {
+        type: "assistant/message",
+        seq: 5,
+        time: 1_724_208_004_400,
+        data: { message: { content: [{ type: "text", text: "没有回合号" }] } },
+      },
+    ];
+    const second = await connector.poll({ value: first.next_cursor });
+    const late = second.batch.records.find((record) => record.external_id === "sess-later:4");
+    const unnumbered = second.batch.records.find((record) => record.external_id === "sess-later:5");
+    assert.equal(surfaceOf(late).turn.index, 2);
+    assert.equal(surfaceOf(late).turn.state, undefined);
+    assert.equal(late.content.find((part) => part.role === "body").text, "结束后的回答");
+    assert.equal(surfaceOf(unnumbered).turn, undefined);
+  });
 });
 
 function pagingHistoryClient(count, pageSize) {
@@ -781,6 +948,106 @@ function surfaceOf(record) {
   );
   return JSON.parse(part.text);
 }
+
+describe("assistant message request identity", () => {
+  it("copies a host request id and leaves an untagged line unassociated", async () => {
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              {
+                type: "assistant/message",
+                seq: 1,
+                time: 1,
+                data: {
+                  message: { content: [{ type: "text", text: "已核对" }] },
+                  source: { rpcId: "prompt-a" },
+                },
+              },
+              {
+                type: "assistant/message",
+                seq: 2,
+                time: 2,
+                data: { message: { content: [{ type: "text", text: "没有身份" }] } },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-id",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    assert.equal(surfaceOf(result.batch.records[0]).request_id, "prompt-a");
+    assert.equal(surfaceOf(result.batch.records[0]).kind, "assistant");
+    assert.equal(surfaceOf(result.batch.records[0]).direction, "inbound");
+    assert.equal(surfaceOf(result.batch.records[1]).request_id, undefined);
+    assert.equal(result.batch.records[0].attrs.payload.source.rpcId, "prompt-a");
+    assert.equal(result.batch.records[0].attrs.payload.message.content[0].text, "已核对");
+  });
+
+  it("keeps a mixed message payload and records when a large payload does not fit", async () => {
+    const large = "x".repeat(9000);
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              {
+                type: "user/message",
+                seq: 1,
+                time: 1,
+                data: {
+                  content: [{ type: "text", text: "带附件" }],
+                  source: { kind: "user", rpcId: "prompt-a" },
+                  attachment: { name: "note.txt" },
+                },
+              },
+              {
+                type: "tool/call",
+                seq: 2,
+                time: 2,
+                data: { name: "bash", output: large },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-size",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    const user = result.batch.records[0];
+    assert.equal(surfaceOf(user).kind, "user");
+    assert.equal(surfaceOf(user).direction, "outbound");
+    assert.equal(surfaceOf(user).purpose, "message");
+    assert.equal(user.attrs.payload.attachment.name, "note.txt");
+    assert.equal(user.content.some((part) => part.role === "attachment"), false);
+    const tool = result.batch.records[1];
+    assert.equal(tool.attrs.payload.retained, false);
+    assert.equal(tool.attrs.payload.reason, "truncated");
+    assert.equal(tool.attrs.payload.bytes > 8192, true);
+    assert.equal(tool.attrs.payload.preview.includes(large.slice(0, 20)), true);
+    assert.equal(tool.attrs.payload.content_part, "source.json");
+    const attachment = tool.content.find((part) => part.role === "attachment");
+    assert.equal(attachment.source_filename, "source.json");
+    assert.equal(attachment.media_type, "application/json");
+    const stored = Buffer.from(attachment.bytes).toString("utf8");
+    assert.equal(stored.includes(large), true);
+    assert.equal(JSON.parse(stored).output, large);
+  });
+});
 
 function historyEvent(seq) {
   const inbound = seq % 2 === 1;
