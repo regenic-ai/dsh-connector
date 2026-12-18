@@ -657,6 +657,7 @@ describe("DshSessionPollConnector", () => {
                 seq: 2,
                 time: 1_724_208_005_100,
                 data: {
+                  turn: 1,
                   message: { content: [{ type: "text", text: "Checking." }] },
                 },
               },
@@ -688,6 +689,8 @@ describe("DshSessionPollConnector", () => {
     assert.equal(surfaceActivity(start), "working");
     assert.equal(surfaceOf(start).turn.state, "open");
     assert.equal(surfaceOf(start).turn.synthetic, undefined);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.index, 1);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.state, undefined);
     assert.equal(last.type, "activity");
     assert.equal(surfaceOf(last).purpose, "tool");
     assert.equal(surfaceOf(last).native_type, "tool/call");
@@ -888,6 +891,7 @@ describe("DshSessionPollConnector", () => {
     const late = second.batch.records.find((record) => record.external_id === "sess-later:4");
     const unnumbered = second.batch.records.find((record) => record.external_id === "sess-later:5");
     assert.equal(surfaceOf(late).turn.index, 2);
+    assert.equal(surfaceOf(late).turn.state, undefined);
     assert.equal(late.content.find((part) => part.role === "body").text, "结束后的回答");
     assert.equal(surfaceOf(unnumbered).turn, undefined);
   });

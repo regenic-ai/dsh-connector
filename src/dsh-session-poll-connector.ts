@@ -407,8 +407,8 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       direction: "inbound",
       actor_id: "assistant",
       text,
-      // The turn number is identity. It does not make this line a boundary.
-      ...(index !== undefined ? { turn: { state: "ended" as const, index } } : {}),
+      // The turn number names the line. Only turn/end closes the turn.
+      ...(index !== undefined ? { turn: { index } } : {}),
       // Only an id the host already put on this line. Absence stays unassociated.
       ...(requestId ? { request_id: requestId } : {}),
     };
