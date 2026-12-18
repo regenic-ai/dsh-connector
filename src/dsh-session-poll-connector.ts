@@ -429,6 +429,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       text: "Still working.",
       activity: "working",
       turn: nativeTurn("open", event.data),
+      ...provenRequest(event.data),
       attrs: sourceAttrs(event),
     };
   }
@@ -448,6 +449,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         ok: reason === "completed" || reason === "max-tokens",
         ...(reason ? { reason } : {}),
       },
+      ...provenRequest(event.data),
       attrs: sourceAttrs(event),
     };
   }
@@ -455,6 +457,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
     const text = askUserQuestionText(event.data);
     if (text) {
       const questionIds = askUserQuestionIds(event.data);
+      const requestId = sourceRequestId(event.data);
       return {
         type: "assistant/message",
         record_type: "message",
@@ -466,6 +469,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         activity: "awaiting_user",
         text,
         ...(questionIds ? { question_ids: questionIds } : {}),
+        ...(requestId ? { request_id: requestId } : {}),
         attrs: sourceAttrs(event),
       };
     }
@@ -487,6 +491,7 @@ function sourceFact(
   direction: "inbound";
   actor_id: string;
   text: string;
+  request_id?: string;
   attrs?: Record<string, JsonValue>;
 } {
   return {
@@ -498,8 +503,16 @@ function sourceFact(
     direction: "inbound",
     actor_id: "assistant",
     text,
+    // The parent request, only when this event itself carries one.
+    // A tool's own id is not that request.
+    ...provenRequest(event.data),
     attrs: sourceAttrs(event),
   };
+}
+
+function provenRequest(data: unknown): { request_id: string } | undefined {
+  const requestId = sourceRequestId(data);
+  return requestId ? { request_id: requestId } : undefined;
 }
 
 function toolLabel(data: unknown): string {

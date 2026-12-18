@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
 const { SURFACE_MEDIA_TYPE } = require("@regenic/connector-contract");
 const { verifyPollConnectorConformance } = require("@regenic/connector-test-utils");
-const { DshCliSessionClient, DshSessionPollConnector, MemoryDshRunLog } = require("../dist");
+const { DshCliSessionClient, DshSessionLiveHub, DshSessionPollConnector, MemoryDshRunLog } = require("../dist");
 
 function run(seq, task, stdout) {
   return {
@@ -1047,6 +1047,59 @@ describe("assistant message request identity", () => {
     assert.equal(stored.includes(large), true);
     assert.equal(JSON.parse(stored).output, large);
   });
+});
+
+it("keeps each turn's request on its own tool activity, in history and live input", async () => {
+  const events = [
+    { type: "assistant/message", seq: 1, time: 1, data: { message: { content: [{ type: "text", text: "甲" }] }, source: { rpcId: "req-a" } } },
+    { type: "tool/call", seq: 2, time: 2, data: { id: "tool-a", name: "bash", arguments: "{\"command\":\"pwd\"}", source: { rpcId: "req-a" } } },
+    { type: "assistant/message", seq: 3, time: 3, data: { message: { content: [{ type: "text", text: "乙" }] }, source: { rpcId: "req-b" } } },
+    { type: "tool/call", seq: 4, time: 4, data: { id: "tool-b", name: "bash", arguments: "{\"command\":\"ls\"}", source: { rpcId: "req-b" } } },
+    { type: "tool/call", seq: 5, time: 5, data: { id: "tool-only", name: "bash", arguments: "{\"command\":\"whoami\"}" } },
+    { type: "turn/end", seq: 6, time: 6, data: { turn: 1, reason: { kind: "completed" }, source: { rpcId: "req-a" } } },
+    { type: "tool/call", seq: 7, time: 7, data: { id: "ask-1", name: "ask_user_question", arguments: JSON.stringify({ questions: [{ id: "q", question: "继续吗" }] }), source: { rpcId: "req-b" } } },
+  ];
+  const hub = new DshSessionLiveHub();
+  const options = {
+    connector_id: "dsh-session",
+    org_id: "local-owner",
+    session_id: "sess-1",
+    now: () => "2026-08-21T00:00:00.000Z",
+    live: hub,
+  };
+  const history = await new DshSessionPollConnector(
+    { async sessionHistory() { return { events, hasMore: false }; } },
+    options,
+  ).poll(null);
+  for (const event of events) hub.offer("sess-1", event);
+  const live = await new DshSessionPollConnector(
+    { async sessionHistory() { throw new Error("live input does not read history"); } },
+    options,
+  ).poll({ value: "0" });
+  assert.equal(live.batch.records.length, history.batch.records.length);
+  for (const [index, record] of history.batch.records.entries()) {
+    const replayed = surfaceOf(record);
+    const streamed = surfaceOf(live.batch.records[index]);
+    assert.equal(live.batch.records[index].type, record.type);
+    assert.equal(streamed.request_id, replayed.request_id);
+    assert.equal(streamed.purpose, replayed.purpose);
+    assert.deepEqual(streamed.question_ids, replayed.question_ids);
+  }
+  const surfaces = history.batch.records.map(surfaceOf);
+  assert.equal(history.batch.records[0].type, "message");
+  assert.equal(surfaces[0].request_id, "req-a");
+  assert.equal(history.batch.records[1].type, "activity");
+  assert.equal(surfaces[1].request_id, "req-a");
+  assert.equal(surfaces[1].purpose, "tool");
+  assert.equal(surfaces[3].request_id, "req-b");
+  assert.equal(history.batch.records[4].type, "activity");
+  assert.equal(surfaces[4].request_id, undefined);
+  assert.equal(history.batch.records[5].type, "thread_status");
+  assert.equal(surfaces[5].request_id, "req-a");
+  assert.equal(surfaces[6].purpose, "question");
+  assert.equal(surfaces[6].request_id, "req-b");
+  assert.deepEqual(surfaces[6].question_ids, ["q"]);
+  assert.equal(surfaces[6].request_id === "ask-1", false);
 });
 
 function historyEvent(seq) {
