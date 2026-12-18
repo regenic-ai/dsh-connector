@@ -1,13 +1,5 @@
 import type { DshHistoryEvent } from "./dsh-cli-client";
 
-const OFFER_TYPES = new Set([
-  "user/message",
-  "assistant/message",
-  "turn/start",
-  "turn/end",
-  "tool/call",
-]);
-
 const hubs = new Map<string, DshSessionLiveHub>();
 
 export const DSH_WAIT_DEBOUNCE_MS = 20;
@@ -82,7 +74,8 @@ export class DshSessionLiveHub {
   private stopped = false;
 
   offer(sessionId: string, event: DshHistoryEvent): boolean {
-    if (this.stopped || !OFFER_TYPES.has(event.type)) {
+    // The buffer cap drops the oldest undrained frame. It does not drop a type.
+    if (this.stopped || event.type.trim().length === 0) {
       return false;
     }
     const bucket = this.buffers.get(sessionId) ?? [];

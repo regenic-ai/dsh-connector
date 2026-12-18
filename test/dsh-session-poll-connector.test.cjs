@@ -134,11 +134,19 @@ describe("DshSessionPollConnector", () => {
       [
         ["sess-web:1", "user", "user", ["outbound"]],
         ["sess-web:2", "plugin", "system", ["inbound"]],
+        ["sess-web:3", "assistant", "system", ["inbound"]],
+        ["sess-web:4", "assistant", "system", ["inbound"]],
         ["sess-web:5", "assistant", "assistant", ["inbound"]],
       ],
     );
-    assert.match(result.batch.records[2].content[0].text, /ready to ship/);
-    assert.doesNotMatch(result.batch.records[2].content[0].text, /Ready to answer/);
+    assert.equal(result.batch.records[2].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[2]).purpose, "unknown");
+    assert.equal(result.batch.records[3].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[3]).native_type, "assistant/chunk");
+    assert.equal(result.batch.records[3].attrs.payload.chunk.text, "ignore");
+    assert.equal(result.batch.records[4].type, "message");
+    assert.match(result.batch.records[4].content[0].text, /ready to ship/);
+    assert.doesNotMatch(result.batch.records[4].content[0].text, /Ready to answer/);
   });
 
   it("surfaces ask_user_question tool calls as assistant prompts", async () => {
@@ -211,18 +219,22 @@ describe("DshSessionPollConnector", () => {
     assert.deepEqual(
       result.batch.records.map((record) => [
         record.external_id,
+        record.type,
         surfaceKind(record),
+        surfaceOf(record).purpose,
       ]),
       [
-        ["sess-ask:10", "assistant"],
-        ["sess-ask:12", "assistant"],
+        ["sess-ask:10", "message", "assistant", "message"],
+        ["sess-ask:11", "activity", "system", "tool"],
+        ["sess-ask:12", "message", "assistant", "question"],
       ],
     );
-    assert.match(result.batch.records[1].content[0].text, /日报通过什么方式发送给你？/);
-    assert.match(result.batch.records[1].content[0].text, /写入本地文件（推荐）/);
-    assert.match(result.batch.records[1].content[0].text, /日报总结的范围是什么？/);
-    assert.doesNotMatch(result.batch.records[1].content[0].text, /bash/);
-    assert.equal(surfaceActivity(result.batch.records[1]), "awaiting_user");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "tool/call");
+    assert.match(result.batch.records[2].content[0].text, /日报通过什么方式发送给你？/);
+    assert.match(result.batch.records[2].content[0].text, /写入本地文件（推荐）/);
+    assert.match(result.batch.records[2].content[0].text, /日报总结的范围是什么？/);
+    assert.doesNotMatch(result.batch.records[2].content[0].text, /bash/);
+    assert.equal(surfaceActivity(result.batch.records[2]), "awaiting_user");
   });
 
   it("does not invent a working conversation when nothing is visible", async () => {
@@ -254,8 +266,14 @@ describe("DshSessionPollConnector", () => {
     );
 
     const result = await connector.poll(null);
-    assert.deepEqual(result.batch.records, []);
-    // Invisible-only history still advances past the walked seqs.
+    assert.equal(result.batch.records.length, 1);
+    assert.equal(result.batch.records[0].external_id, "sess-empty:2");
+    assert.equal(result.batch.records[0].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[0]).purpose, "tool");
+    assert.equal(surfaceOf(result.batch.records[0]).native_type, "tool/call");
+    assert.equal(result.batch.records[0].type === "message", false);
+    assert.doesNotMatch(result.batch.records[0].content[0].text, /Still working/);
+    // The tool fact advances past the walked seqs and is not a session end.
     assert.equal(result.next_cursor, "2");
   });
 
@@ -279,7 +297,7 @@ describe("DshSessionPollConnector", () => {
     assert.equal(result.next_cursor, "-1");
   });
 
-  it("marks invisible labor as a working thread status", async () => {
+  it("keeps a tool call instead of inventing a working status", async () => {
     const connector = new DshSessionPollConnector(
       {
         async sessionHistory() {
@@ -326,15 +344,16 @@ describe("DshSessionPollConnector", () => {
       ]),
       [
         ["sess-work:1", "message", "user", undefined],
-        ["sess-work:2", "thread_status", "system", "working"],
+        ["sess-work:2", "activity", "system", undefined],
       ],
     );
-    assert.match(result.batch.records[1].content[0].text, /Still working/);
-    assert.equal(surfaceOf(result.batch.records[1]).turn.synthetic, true);
-    assert.equal(surfaceOf(result.batch.records[1]).turn.index, undefined);
+    assert.equal(surfaceOf(result.batch.records[1]).purpose, "tool");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "tool/call");
+    assert.equal(surfaceOf(result.batch.records[1]).turn, undefined);
+    assert.doesNotMatch(result.batch.records[1].content[0].text, /Still working/);
   });
 
-  it("marks an in-progress chunk as working when it is the latest event", async () => {
+  it("keeps a message increment without turning it into a working status", async () => {
     const connector = new DshSessionPollConnector(
       {
         async sessionHistory() {
@@ -377,9 +396,13 @@ describe("DshSessionPollConnector", () => {
       ]),
       [
         ["sess-chunk:3", "message", undefined],
-        ["sess-chunk:4", "thread_status", "working"],
+        ["sess-chunk:4", "activity", undefined],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[1]).purpose, "unknown");
+    assert.equal(surfaceOf(result.batch.records[1]).native_type, "assistant/chunk");
+    assert.equal(result.batch.records[1].attrs.payload.chunk.text, "Deep diving");
+    assert.equal(result.batch.records[1].type === "message", false);
   });
 
   it("does not add a working marker when invisible labor follows a visible reply", async () => {
@@ -438,8 +461,11 @@ describe("DshSessionPollConnector", () => {
       [
         ["sess-replied:1", "message", "user", undefined],
         ["sess-replied:2", "message", "assistant", undefined],
+        ["sess-replied:3", "activity", "system", undefined],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[2]).purpose, "tool");
+    assert.equal(result.batch.records.some((record) => record.type === "thread_status"), false);
   });
 
   it("does not add a working marker after a visible assistant reply", async () => {
@@ -482,8 +508,15 @@ describe("DshSessionPollConnector", () => {
         surfaceKind(record),
         surfaceActivity(record),
       ]),
-      [["sess-done:8", "assistant", undefined]],
+      [
+        ["sess-done:7", "system", undefined],
+        ["sess-done:8", "assistant", undefined],
+      ],
     );
+    assert.equal(result.batch.records[0].type, "activity");
+    assert.equal(surfaceOf(result.batch.records[0]).purpose, "unknown");
+    assert.equal(surfaceOf(result.batch.records[0]).native_type, "assistant/reasoning");
+    assert.equal(result.batch.records[1].type, "message");
   });
 
   it("maps DSH turn/start and turn/end as thread status, not speech", async () => {
@@ -567,6 +600,7 @@ describe("DshSessionPollConnector", () => {
         ["sess-turn:1", "thread_status", "system", "working", "open", undefined],
         ["sess-turn:2", "message", "user", undefined, undefined, undefined],
         ["sess-turn:3", "message", "assistant", undefined, undefined, undefined],
+        ["sess-turn:4", "activity", "system", undefined, undefined, undefined],
         ["sess-turn:5", "message", "assistant", undefined, undefined, undefined],
         ["sess-turn:6", "thread_status", "system", undefined, "ended", "completed"],
       ],
@@ -648,10 +682,16 @@ describe("DshSessionPollConnector", () => {
     );
 
     const result = await connector.poll(null);
+    const start = result.batch.records[0];
     const last = result.batch.records[result.batch.records.length - 1];
-    assert.equal(last.type, "thread_status");
-    assert.equal(surfaceActivity(last), "working");
-    assert.equal(surfaceOf(last).turn.state, "open");
+    assert.equal(start.type, "thread_status");
+    assert.equal(surfaceActivity(start), "working");
+    assert.equal(surfaceOf(start).turn.state, "open");
+    assert.equal(surfaceOf(start).turn.synthetic, undefined);
+    assert.equal(last.type, "activity");
+    assert.equal(surfaceOf(last).purpose, "tool");
+    assert.equal(surfaceOf(last).native_type, "tool/call");
+    assert.equal(last.external_id === start.external_id, false);
   });
 
   it("only accepts events after the committed seq cursor", async () => {

@@ -93,8 +93,14 @@ describe("DSH mux wait", () => {
       data: { message: { content: [{ type: "text", text: "Approved." }] } },
     });
     hub.offer("sess-1", {
-      type: "turn/end",
+      type: "plan/update",
       seq: 12,
+      time: 1_724_208_000_150,
+      data: { plan: "inspect" },
+    });
+    hub.offer("sess-1", {
+      type: "turn/end",
+      seq: 13,
       time: 1_724_208_000_200,
       data: { turn: 1, reason: { kind: "completed" } },
     });
@@ -105,12 +111,15 @@ describe("DSH mux wait", () => {
     assert.equal(result.batch.delivery_id.startsWith("dsh-live:sess-1:"), true);
     assert.equal(result.batch.records[0].external_id, "sess-1:11");
     assert.equal(result.batch.records[1].external_id, "sess-1:12");
+    assert.equal(result.batch.records[1].type, "activity");
+    assert.equal(result.batch.records[2].external_id, "sess-1:13");
+    assert.equal(result.batch.records[2].type, "thread_status");
     const again = await connector.poll({ value: "10" });
     assert.equal(historyCalls.length, 1);
     assert.equal(again.batch.records.length, 0);
   });
 
-  it("notifies waiters on turn/end and prompt frames, not on chunks", async () => {
+  it("buffers chunks but notifies waiters only on turn/end and prompt frames", async () => {
     const hub = new DshSessionLiveHub();
     const store = new DshPromptStore();
     const mux = new DshMuxSubscriber(
@@ -153,7 +162,7 @@ describe("DSH mux wait", () => {
     }));
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(seen.length, 1);
-    assert.equal(hub.drain("sess-1").map((event) => event.seq).join(","), "9");
+    assert.equal(hub.drain("sess-1").map((event) => event.seq).join(","), "8,9");
     assert.equal(store.list("sess-1").length, 1);
     dispose();
     mux.stop();

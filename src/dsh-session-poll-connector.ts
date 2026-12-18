@@ -5,8 +5,10 @@ import {
   type ConnectorCursor,
   type IngestBatch,
   type IngestRecord,
+  type JsonValue,
   type MessageDirection,
   type MessageKind,
+  type MessagePurpose,
   type MessageTurn,
   type PollResult,
   type SyncPollHint,
@@ -20,6 +22,9 @@ export const DSH_MAX_HISTORY_PAGES = 100;
 
 export interface DshSurfaceEvent {
   type: "user/message" | "assistant/message";
+  record_type: "message" | "thread_status" | "activity";
+  purpose: MessagePurpose;
+  native_type?: string;
   kind: MessageKind;
   direction: MessageDirection;
   seq: number;
@@ -28,6 +33,7 @@ export interface DshSurfaceEvent {
   activity?: ThreadActivity;
   turn?: MessageTurn;
   request_id?: string;
+  attrs?: Record<string, JsonValue>;
   data: { content: Array<{ type: "text"; text: string }> };
 }
 
@@ -232,11 +238,11 @@ export class DshSessionPollConnector {
       activity: event.activity,
       turn: event.turn,
       request_id: event.request_id,
+      native_type: event.native_type,
+      purpose: event.purpose,
+      attrs: event.attrs,
       scope_id: this.options.session_id,
-      type:
-        event.kind === "system" && (event.activity === "working" || event.turn)
-          ? "thread_status"
-          : "message",
+      type: event.record_type,
       text: event.data.content.map((part) => part.text).join(""),
     });
   }
@@ -304,6 +310,9 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
   return [
     {
       type: classified.type,
+      record_type: classified.record_type,
+      purpose: classified.purpose,
+      native_type: classified.native_type,
       kind: classified.kind,
       direction: classified.direction,
       seq: event.seq,
@@ -312,21 +321,24 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       activity: classified.activity,
       turn: classified.turn,
       request_id: classified.request_id,
+      attrs: classified.attrs,
       data: { content: [{ type: "text", text: classified.text }] },
     },
   ];
 }
 
 /**
- * Mirror DeepSeek Harness conversation nodes:
- * `user/message` + source.kind=user → You;
- * other `user/message` sources (plugin inject) → Runtime;
- * `assistant/message` with a text block → DSH Agent.
- * `tool/call` `ask_user_question` → DSH Agent (the confirmation prompt).
- * Reasoning / other tool-call-only assistant steps are not a visible reply.
+ * Keep every source event the host already delivered.
+ * Chat text stays a message. Turn boundaries stay thread status.
+ * Tools, questions, and types this connector does not interpret stay
+ * activity, with the native type and a bounded payload. None of these
+ * marks prove a final output.
  */
 export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   type: "user/message" | "assistant/message";
+  record_type: "message" | "thread_status" | "activity";
+  purpose: MessagePurpose;
+  native_type: string;
   kind: MessageKind;
   direction: MessageDirection;
   actor_id: string;
@@ -334,17 +346,25 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   activity?: ThreadActivity;
   turn?: MessageTurn;
   request_id?: string;
-} | undefined {
+  attrs?: Record<string, JsonValue>;
+} {
   if (event.type === "user/message") {
     const text = extractTextBlocks(userMessageFromData(event.data));
-    if (!text) {
-      return undefined;
-    }
     const sourceKind = sourceKindFrom(event.data);
     const requestId = sourceRequestId(event.data);
+    if (!text) {
+      return {
+        ...sourceFact(event, "unknown", "user/message"),
+        actor_id: sourceKind || "user",
+        ...(requestId ? { request_id: requestId } : {}),
+      };
+    }
     if (sourceKind && sourceKind !== "user") {
       return {
         type: "user/message",
+        record_type: "message",
+        purpose: "message",
+        native_type: event.type,
         kind: "system",
         direction: "inbound",
         actor_id: sourceKind,
@@ -354,6 +374,9 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
     }
     return {
       type: "user/message",
+      record_type: "message",
+      purpose: "message",
+      native_type: event.type,
       kind: "user",
       direction: "outbound",
       actor_id: sourceKind || "user",
@@ -364,11 +387,14 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   if (event.type === "assistant/message") {
     const text = extractTextBlocks(assistantMessageFromData(event.data));
     if (!text) {
-      return undefined;
+      return sourceFact(event, "unknown", "assistant/message");
     }
     const index = turnNumber(event.data);
     return {
       type: "assistant/message",
+      record_type: "message",
+      purpose: "message",
+      native_type: event.type,
       kind: "assistant",
       direction: "inbound",
       actor_id: "assistant",
@@ -380,18 +406,25 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   if (event.type === "turn/start") {
     return {
       type: "assistant/message",
+      record_type: "thread_status",
+      purpose: "status",
+      native_type: event.type,
       kind: "system",
       direction: "inbound",
       actor_id: "assistant",
       text: "Still working.",
       activity: "working",
       turn: nativeTurn("open", event.data),
+      attrs: sourceAttrs(event),
     };
   }
   if (event.type === "turn/end") {
     const reason = turnEndReasonKind(event.data);
     return {
       type: "assistant/message",
+      record_type: "thread_status",
+      purpose: "status",
+      native_type: event.type,
       kind: "system",
       direction: "inbound",
       actor_id: "assistant",
@@ -401,23 +434,94 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         ok: reason === "completed" || reason === "max-tokens",
         ...(reason ? { reason } : {}),
       },
+      attrs: sourceAttrs(event),
     };
   }
   if (event.type === "tool/call") {
     const text = askUserQuestionText(event.data);
-    if (!text) {
-      return undefined;
+    if (text) {
+      return {
+        type: "assistant/message",
+        record_type: "message",
+        purpose: "question",
+        native_type: event.type,
+        kind: "assistant",
+        direction: "inbound",
+        actor_id: "assistant",
+        activity: "awaiting_user",
+        text,
+        attrs: sourceAttrs(event),
+      };
     }
-    return {
-      type: "assistant/message",
-      kind: "assistant",
-      direction: "inbound",
-      actor_id: "assistant",
-      activity: "awaiting_user",
-      text,
-    };
+    return sourceFact(event, "tool", toolLabel(event.data));
   }
-  return undefined;
+  return sourceFact(event, "unknown", nativeLabel(event.type));
+}
+
+function sourceFact(
+  event: DshHistoryEvent,
+  purpose: MessagePurpose,
+  text: string,
+): {
+  type: "assistant/message";
+  record_type: "activity";
+  purpose: MessagePurpose;
+  native_type: string;
+  kind: "system";
+  direction: "inbound";
+  actor_id: string;
+  text: string;
+  attrs?: Record<string, JsonValue>;
+} {
+  return {
+    type: "assistant/message",
+    record_type: "activity",
+    purpose,
+    native_type: nativeLabel(event.type),
+    kind: "system",
+    direction: "inbound",
+    actor_id: "assistant",
+    text,
+    attrs: sourceAttrs(event),
+  };
+}
+
+function toolLabel(data: unknown): string {
+  if (isObject(data) && typeof data.name === "string" && data.name.trim().length > 0) {
+    return nativeLabel(data.name.trim());
+  }
+  return "tool/call";
+}
+
+function nativeLabel(value: string): string {
+  const trimmed = value.trim();
+  if (!/^[\x21-\x7e]{1,128}$/.test(trimmed)) {
+    return "unknown";
+  }
+  return trimmed;
+}
+
+const SOURCE_PAYLOAD_LIMIT = 8192;
+
+function sourceAttrs(event: DshHistoryEvent): Record<string, JsonValue> | undefined {
+  const payload = boundedJson(event.data);
+  return payload === undefined ? undefined : { payload };
+}
+
+function boundedJson(value: unknown): JsonValue | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  if (!encoded || encoded.length > SOURCE_PAYLOAD_LIMIT) {
+    return undefined;
+  }
+  return JSON.parse(encoded) as JsonValue;
 }
 
 function appendWorkingMarker(
@@ -435,6 +539,11 @@ function appendWorkingMarker(
   }
   if (boundary?.type === "turn/start") {
     if (!latestVisible) {
+      return surface;
+    }
+    // The latest host event is already ingested. Do not mint a second
+    // status row on its seq.
+    if (latestVisible.seq >= latest.seq) {
       return surface;
     }
     if (
@@ -473,6 +582,8 @@ function lastTurnBoundary(raw: DshHistoryEvent[]): DshHistoryEvent | undefined {
 function workingMarker(latest: DshHistoryEvent): DshSurfaceEvent {
   return {
     type: "assistant/message",
+    record_type: "thread_status",
+    purpose: "status",
     kind: "system",
     direction: "inbound",
     seq: latest.seq,
