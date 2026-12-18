@@ -940,6 +940,46 @@ function surfaceOf(record) {
   return JSON.parse(part.text);
 }
 
+describe("assistant message request identity", () => {
+  it("copies a host request id and leaves an untagged line unassociated", async () => {
+    const connector = new DshSessionPollConnector(
+      {
+        async sessionHistory() {
+          return {
+            hasMore: false,
+            events: [
+              {
+                type: "assistant/message",
+                seq: 1,
+                time: 1,
+                data: {
+                  message: { content: [{ type: "text", text: "已核对" }] },
+                  source: { rpcId: "prompt-a" },
+                },
+              },
+              {
+                type: "assistant/message",
+                seq: 2,
+                time: 2,
+                data: { message: { content: [{ type: "text", text: "没有身份" }] } },
+              },
+            ],
+          };
+        },
+      },
+      {
+        connector_id: "dsh-session",
+        org_id: "local-owner",
+        session_id: "sess-id",
+        now: () => "2026-08-21T00:00:00.000Z",
+      },
+    );
+    const result = await connector.poll(null);
+    assert.equal(surfaceOf(result.batch.records[0]).request_id, "prompt-a");
+    assert.equal(surfaceOf(result.batch.records[1]).request_id, undefined);
+  });
+});
+
 function historyEvent(seq) {
   const inbound = seq % 2 === 1;
   return {

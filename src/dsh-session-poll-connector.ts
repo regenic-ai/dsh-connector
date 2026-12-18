@@ -390,6 +390,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       return sourceFact(event, "unknown", "assistant/message");
     }
     const index = turnNumber(event.data);
+    const requestId = sourceRequestId(event.data);
     return {
       type: "assistant/message",
       record_type: "message",
@@ -401,6 +402,8 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       text,
       // The turn number is identity. It does not make this line a boundary.
       ...(index !== undefined ? { turn: { state: "ended" as const, index } } : {}),
+      // Only an id the host already put on this line. Absence stays unassociated.
+      ...(requestId ? { request_id: requestId } : {}),
     };
   }
   if (event.type === "turn/start") {
