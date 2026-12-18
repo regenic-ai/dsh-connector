@@ -27,6 +27,7 @@ export interface DshSurfaceEvent {
   actor_id: string;
   activity?: ThreadActivity;
   turn?: MessageTurn;
+  request_id?: string;
   data: { content: Array<{ type: "text"; text: string }> };
 }
 
@@ -230,6 +231,7 @@ export class DshSessionPollConnector {
       actor_id: event.actor_id,
       activity: event.activity,
       turn: event.turn,
+      request_id: event.request_id,
       scope_id: this.options.session_id,
       type:
         event.activity === "working" || event.turn
@@ -309,6 +311,7 @@ export function toSurfaceEvent(event: DshHistoryEvent): DshSurfaceEvent[] {
       actor_id: classified.actor_id,
       activity: classified.activity,
       turn: classified.turn,
+      request_id: classified.request_id,
       data: { content: [{ type: "text", text: classified.text }] },
     },
   ];
@@ -330,6 +333,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
   text: string;
   activity?: ThreadActivity;
   turn?: MessageTurn;
+  request_id?: string;
 } | undefined {
   if (event.type === "user/message") {
     const text = extractTextBlocks(userMessageFromData(event.data));
@@ -337,6 +341,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       return undefined;
     }
     const sourceKind = sourceKindFrom(event.data);
+    const requestId = sourceRequestId(event.data);
     if (sourceKind && sourceKind !== "user") {
       return {
         type: "user/message",
@@ -344,6 +349,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         direction: "inbound",
         actor_id: sourceKind,
         text,
+        ...(requestId ? { request_id: requestId } : {}),
       };
     }
     return {
@@ -352,6 +358,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       direction: "outbound",
       actor_id: sourceKind || "user",
       text,
+      ...(requestId ? { request_id: requestId } : {}),
     };
   }
   if (event.type === "assistant/message") {
@@ -375,7 +382,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       actor_id: "assistant",
       text: "Still working.",
       activity: "working",
-      turn: { state: "open" },
+      turn: nativeTurn("open", event.data),
     };
   }
   if (event.type === "turn/end") {
@@ -387,7 +394,7 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
       actor_id: "assistant",
       text: "",
       turn: {
-        state: "ended",
+        ...nativeTurn("ended", event.data),
         ok: reason === "completed" || reason === "max-tokens",
         ...(reason ? { reason } : {}),
       },
@@ -469,9 +476,30 @@ function workingMarker(latest: DshHistoryEvent): DshSurfaceEvent {
     time: latest.time,
     actor_id: "assistant",
     activity: "working",
-    turn: { state: "open" },
+    turn: { state: "open", synthetic: true },
     data: { content: [{ type: "text", text: "Still working." }] },
   };
+}
+
+function nativeTurn(state: "open" | "ended", data: unknown): MessageTurn {
+  const index = turnNumber(data);
+  return {
+    state,
+    ...(index !== undefined ? { index } : {}),
+  };
+}
+
+function turnNumber(data: unknown): number | undefined {
+  if (!isObject(data) || typeof data.turn !== "number") return undefined;
+  if (!Number.isInteger(data.turn) || data.turn < 0 || data.turn > 1_000_000_000) return undefined;
+  return data.turn;
+}
+
+function sourceRequestId(data: unknown): string | undefined {
+  if (!isObject(data) || !isObject(data.source) || typeof data.source.rpcId !== "string") {
+    return undefined;
+  }
+  return /^[\x21-\x7e]{1,128}$/.test(data.source.rpcId) ? data.source.rpcId : undefined;
 }
 
 function turnEndReasonKind(data: unknown): string | undefined {

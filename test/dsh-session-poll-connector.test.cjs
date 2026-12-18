@@ -330,6 +330,8 @@ describe("DshSessionPollConnector", () => {
       ],
     );
     assert.match(result.batch.records[1].content[0].text, /Still working/);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.synthetic, true);
+    assert.equal(surfaceOf(result.batch.records[1]).turn.index, undefined);
   });
 
   it("marks an in-progress chunk as working when it is the latest event", async () => {
@@ -503,7 +505,7 @@ describe("DshSessionPollConnector", () => {
                 time: 1_724_208_004_100,
                 data: {
                   content: [{ type: "text", text: "Approve travel" }],
-                  source: { kind: "user" },
+                  source: { kind: "user", rpcId: "req-turn-1" },
                 },
               },
               {
@@ -569,6 +571,10 @@ describe("DshSessionPollConnector", () => {
         ["sess-turn:6", "thread_status", "system", undefined, "ended", "completed"],
       ],
     );
+    assert.equal(surfaceOf(result.batch.records[0]).turn.index, 1);
+    assert.equal(surfaceOf(result.batch.records[0]).turn.synthetic, undefined);
+    assert.equal(surfaceOf(result.batch.records[1]).request_id, "req-turn-1");
+    assert.equal(surfaceOf(result.batch.records.at(-1)).turn.index, 1);
   });
 
   it("does not ask session projections while translating history", async () => {

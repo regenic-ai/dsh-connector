@@ -202,4 +202,26 @@ describe("DshSessionEgress", () => {
     assert.equal(calls[0].text, "Check this\n\n[Attached: blob.txt]");
     assert.equal(calls[0].content, undefined);
   });
+
+  it("forwards the send idempotency key as the DSH request id", async () => {
+    const calls = [];
+    const egress = new DshSessionEgress(
+      {
+        async sessionPrompt(input) {
+          calls.push(input);
+          return { accepted: true, rpc_id: input.requestId };
+        },
+      },
+      { installation_id: "dsh-1", session_id: "sess-1" },
+    );
+
+    const receipt = await egress.send({
+      installation_id: "dsh-1",
+      idempotency_key: "prompt-kept",
+      content: [{ role: "body", media_type: "text/plain", text: "Continue" }],
+    });
+
+    assert.equal(calls[0].requestId, "prompt-kept");
+    assert.equal(receipt.rpc_id, "prompt-kept");
+  });
 });
