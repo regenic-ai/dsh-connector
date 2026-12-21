@@ -29,6 +29,17 @@ it("resolves only the requested native turn across pages and restart bindings", 
   assert.equal(await readTurnResult("s", "a"), undefined);
 });
 
+it("waits for the whole log when the same request appears on another page", async () => {
+  const older = turn("a", 1, "old");
+  const newer = turn("a", 2, "new", 7);
+  assert.equal(finalTurn([...older, ...newer], "a"), undefined);
+  const dispose = bindTurnHistory("dup", async before => before === undefined
+    ? { events: newer, hasMore: true } : { events: older, hasMore: false });
+  try {
+    assert.equal(await readTurnResult("dup", "a"), undefined);
+  } finally { dispose(); }
+});
+
 it("rejects incomplete, mixed, failed, or empty turns without borrowing a later answer", () => {
   const a = turn("a", 1, "answer");
   const b = turn("b", 2, "other", 7);
@@ -36,6 +47,7 @@ it("rejects incomplete, mixed, failed, or empty turns without borrowing a later 
     a.slice(0,-1), a.filter(e => e.seq !== 3), [...a.slice(0,-1), ...b],
     [...a, ...turn("a", 2, "duplicate", 7)], turn("a", 1, ""),
     a.map(e => e.seq === 3 ? { ...b[2], seq: 3 } : e),
+    a.map(e => e.type === "assistant/message" ? { ...e, data: { ...e.data, source: { rpcId: "b" } } } : e),
     a.map(e => e.seq === 6 ? { ...e, data: { turn: 1, reason: { kind: "failed" } } } : e),
     a.map(e => e.seq === 5 ? { ...e, type: "step/start", data: { turn: 1, step: 2 } } : e),
   ]) assert.equal(finalTurn(rows, "a"), undefined);

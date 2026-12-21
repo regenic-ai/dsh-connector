@@ -18,6 +18,11 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
+function carriedRequest(data: unknown): string | undefined {
+  const id = record(record(data).source).rpcId;
+  return typeof id === "string" && /^[\x21-\x7e]{1,128}$/.test(id) ? id : undefined;
+}
+
 // Read the native ordered log, not the channel projection which folds outbound echoes.
 // Refuse partial turns, merged requests and non-final tool steps.
 export function finalTurn(events: DshHistoryEvent[], request: string) {
@@ -47,6 +52,8 @@ export function finalTurn(events: DshHistoryEvent[], request: string) {
       ended = false;
     }
     if (e.type === "assistant/message") {
+      const carried = carriedRequest(e.data);
+      if (carried && carried !== request) return;
       if (ended || d.turn !== turn || d.step !== step || i <= index) return;
       message = e;
     }
@@ -73,7 +80,6 @@ export async function readTurnResult(id: string, request: string) {
     const older = [...batch.events].sort((a,b) => a.seq - b.seq);
     if (events.length && older[older.length - 1].seq >= events[0].seq) return;
     events = older.concat(events);
-    const result = finalTurn(events, request);
-    if (result || !batch.hasMore) return result;
+    if (!batch.hasMore) return finalTurn(events, request);
   }
 }
