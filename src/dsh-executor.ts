@@ -1,3 +1,4 @@
+import { readTurnResult } from "./dsh-turn-result";
 import {
   handleFromWait,
   parseConversationThread,
@@ -86,8 +87,7 @@ export const dshTaskExecutor: TaskExecutor = {
       continue: true,
       local_workspace: true,
       wait: true,
-      // Request id and turn number are identity clues. They are not a
-      // verified final-output watermark, so this executor does not prove output.
+      // Require proof on each observation, never trust a session-level exit.
       output_proven: false,
     };
   },
@@ -247,6 +247,18 @@ export const dshTaskExecutor: TaskExecutor = {
         : prompts.length ? observed : { ...observed, prompts: undefined }
       : { ...observed, prompts };
     restoreDshUsageBaseline(thread.target, run.id, run.checkpoint);
+    const request = run.checkpoint?.prompt_request_id;
+    if (typeof request === "string" && request && handle.status !== "waiting_human") {
+      const summary = await readTurnResult(thread.target, request).catch(() => undefined);
+      if (summary) {
+        return withRunUsage({
+          external_run_id: sysoutId, agent_thread_id: sysoutId, status: "completed",
+          output_proven: true, result: { summary }, prompts: [],
+          transcript: { kind: "assistant", text: summary },
+        }, thread.target, run.id);
+      }
+      return handle;
+    }
     if (handle.status === "completed" || handle.status === "failed") {
       return attachUsageCheckpoint(await withRunUsage(handle, thread.target, run.id), thread.target, run);
     }

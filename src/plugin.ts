@@ -1,3 +1,4 @@
+import { bindTurnHistory } from "./dsh-turn-result";
 import { definePlugin } from "@regenic/plugin-host";
 import { DshCliClient, type DshSpawn } from "./dsh-cli-client";
 import { DshCliSessionClient } from "./dsh-cli-session-client";
@@ -163,6 +164,7 @@ export const dshSessionPlugin = definePlugin<DshSessionPluginConfig>({
           session_id: sessionId,
         });
         return [
+          bindTurnHistory(sessionId, (beforeSeq) => client.sessionHistory({ sessionId, maxMessages: 256, beforeSeq })),
           ctx.get("connectors").register(config.installation_id, connector, {
             stream_key: dshStreamKey(sessionId),
             thread_id: `dsh:${sessionId}`,
