@@ -1,9 +1,9 @@
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdtemp, readFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { it } = require("node:test");
 const assert = require("node:assert/strict");
-const { finalTurn, bindTurnHistory, bindTurnScanFile, clearTurnScanMemory, readTurnResult } = require("../dist/dsh-turn-result");
+const { finalTurn, bindTurnHistory, bindTurnScanFile, clearTurnScanMemory, failTurnScanWrites, readTurnResult } = require("../dist/dsh-turn-result");
 
 function turn(id, number, text, start = 0) {
   const step = { turn: number, step: 1 };
@@ -117,4 +117,156 @@ it("refuses a duplicate or a conflicting answer that appears after the page budg
     }
   }
   clearTurnScanMemory();
+});
+
+function compactTurn(id, text, start) {
+  const step = { turn: 1, step: 1 };
+  return [
+    ["turn/start", { turn: 1 }],
+    ["step/start", step],
+    ["user/message", { source: { kind: "user", rpcId: id } }],
+    ["assistant/message", { ...step, message: { role: "assistant", content: [{ type: "text", text }] } }],
+    ["step/end", step],
+    ["turn/end", { turn: 1, reason: { kind: "completed" } }],
+  ].map(([type, data], i) => ({ type, data, seq: start + i, time: 100 }));
+}
+
+function pageOf(events, size, befores) {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+  return async before => {
+    if (befores) befores.push(before);
+    const visible = before === undefined ? sorted : sorted.filter(event => event.seq < before);
+    const slice = visible.slice(-size);
+    return { events: slice, hasMore: visible.length > slice.length };
+  };
+}
+
+it("continues from the page just read when older history is already cached", async () => {
+  const events = Array.from({ length: 16 }, (_, seq) => ({ type: "status", data: {}, seq, time: 1 }));
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  bindTurnScanFile(join(root, "scans.json"));
+  const warm = bindTurnHistory("cached", pageOf(events, 3));
+  try {
+    assert.equal(await readTurnResult("cached", "a"), undefined);
+    events.push(...compactTurn("a", "answer", 16));
+    warm();
+    const befores = [];
+    let pause = true;
+    const dispose = bindTurnHistory("cached", async before => {
+      befores.push(before);
+      if (before === 19 && pause) throw new Error("pause");
+      return pageOf(events, 3)(before);
+    });
+    try {
+      await assert.rejects(readTurnResult("cached", "a"), /pause/);
+      assert.deepEqual(befores, [undefined, 19]);
+      clearTurnScanMemory();
+      pause = false;
+      befores.length = 0;
+      assert.equal(await readTurnResult("cached", "a"), "answer");
+      assert.equal(befores[0], 19);
+      assert.equal(finalTurn(events, "a"), await readTurnResult("cached", "a"));
+      const confirmed = befores.length;
+      assert.equal(await readTurnResult("cached", "a"), "answer");
+      assert.equal(befores.length, confirmed);
+    } finally { dispose(); }
+  } finally {
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("does not confirm across a gap or a conflicting middle page", async () => {
+  const events = Array.from({ length: 16 }, (_, seq) => ({ type: "status", data: {}, seq, time: 1 }));
+  events.push(...compactTurn("a", "answer", 16));
+  events[17] = { type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 17, time: 1 };
+  events[18] = { type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 18, time: 1 };
+  assert.equal(finalTurn(events, "a"), undefined);
+  const befores = [];
+  const dispose = bindTurnHistory("conflict", async before => {
+    befores.push(before);
+    return pageOf(events, 3)(before);
+  });
+  try {
+    assert.equal(await readTurnResult("conflict", "a"), undefined);
+    const reads = befores.length;
+    assert.equal(await readTurnResult("conflict", "a"), undefined);
+    assert.equal(befores.length, reads);
+  } finally { dispose(); }
+  clearTurnScanMemory();
+
+  const whole = Array.from({ length: 16 }, (_, seq) => ({ type: "status", data: {}, seq, time: 1 }));
+  whole.push(...compactTurn("a", "answer", 16));
+  let jumped = false;
+  const asked = [];
+  const gap = bindTurnHistory("hole", async before => {
+    asked.push(before);
+    if (before === 19 && !jumped) {
+      jumped = true;
+      return { events: [10, 11, 12].map(seq => ({ type: "status", data: {}, seq, time: 1 })), hasMore: true };
+    }
+    return pageOf(whole, 3)(before);
+  });
+  try {
+    assert.equal(await readTurnResult("hole", "a"), undefined);
+    assert.equal(asked[asked.length - 1], 19);
+    const retried = asked.length;
+    assert.equal(await readTurnResult("hole", "a"), "answer");
+    assert.equal(asked[retried], 19);
+  } finally { gap(); clearTurnScanMemory(); }
+});
+
+it("saves concurrent sessions without sharing a temp file and keeps the previous file when a write fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  const file = join(root, "scans.json");
+  bindTurnScanFile(file);
+  const dispose = [];
+  try {
+    for (let round = 0; round < 3; round++) {
+      await Promise.all([0, 1, 2, 3].map(async i => {
+        const id = `s${round}-${i}`;
+        dispose.push(bindTurnHistory(id, onePage(turn("a", 1, "answer-" + id))));
+        assert.equal(await readTurnResult(id, "a"), "answer-" + id);
+      }));
+    }
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 4; i++) assert.ok(saved.sessions[`s${round}-${i}`]);
+    }
+    for (const close of dispose) close();
+    dispose.length = 0;
+    clearTurnScanMemory();
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 4; i++) {
+        const id = `s${round}-${i}`;
+        const reader = bindTurnHistory(id, async () => { throw new Error("stored result should not be read again"); });
+        try {
+          assert.equal(await readTurnResult(id, "a"), "answer-" + id);
+        } finally { reader(); }
+      }
+    }
+    const before = await readFile(file, "utf8");
+    failTurnScanWrites(1);
+    const fresh = bindTurnHistory("fresh", onePage(turn("a", 1, "fresh")));
+    await assert.rejects(readTurnResult("fresh", "a"), error => error && error.code === "scan_store");
+    assert.equal(await readFile(file, "utf8"), before);
+    JSON.parse(before);
+    failTurnScanWrites(0);
+    clearTurnScanMemory();
+    assert.equal(await readTurnResult("fresh", "a"), "fresh");
+    fresh();
+    let extra = 0;
+    const again = bindTurnHistory("fresh", async () => { extra += 1; return { events: [], hasMore: false }; });
+    try {
+      assert.equal(await readTurnResult("fresh", "a"), "fresh");
+      assert.equal(extra, 0);
+    } finally { again(); }
+  } finally {
+    for (const close of dispose) close();
+    failTurnScanWrites(0);
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
 });

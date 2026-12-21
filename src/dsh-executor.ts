@@ -249,7 +249,10 @@ export const dshTaskExecutor: TaskExecutor = {
     restoreDshUsageBaseline(thread.target, run.id, run.checkpoint);
     const request = run.checkpoint?.prompt_request_id;
     if (typeof request === "string" && request && handle.status !== "waiting_human") {
-      const summary = await readTurnResult(thread.target, request).catch(() => undefined);
+      const summary = await readTurnResult(thread.target, request).catch((error: unknown) => {
+        if (error && typeof error === "object" && (error as { code?: unknown }).code === "scan_store") throw error;
+        return undefined;
+      });
       if (summary) {
         return withRunUsage({
           external_run_id: sysoutId, agent_thread_id: sysoutId, status: "completed",

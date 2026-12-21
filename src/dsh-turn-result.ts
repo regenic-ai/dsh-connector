@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { DshHistoryEvent, DshHistoryPage } from "./dsh-cli-client";
@@ -20,6 +21,8 @@ interface RequestScan {
   upper: number;
   /** Highest seq already indexed when this upper bound started. */
   anchor: number;
+  /** Next page starts before this seq. It is the oldest seq of the page just read. */
+  cursor?: number;
   summary?: string;
 }
 
@@ -27,6 +30,19 @@ const logs = new Map<string, SessionLog>();
 const scans = new Map<string, RequestScan>();
 let scanFile: string | undefined;
 let loaded = false;
+let failWrites = 0;
+let chain: Promise<void> = Promise.resolve();
+
+/** The next persisted writes fail. The previous file is left in place. */
+export function failTurnScanWrites(count: number) {
+  failWrites = count;
+}
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = chain.then(task, task);
+  chain = run.then(() => undefined, () => undefined);
+  return run;
+}
 
 export function bindTurnHistory(id: string, read: Reader) {
   const set = readers.get(id) ?? new Set<Reader>();
@@ -73,14 +89,6 @@ function sessionLog(id: string): SessionLog {
 
 function scanKey(id: string, request: string) {
   return `${id}\u0000${request}`;
-}
-
-function oldestSeq(log: SessionLog, upper: number): number | undefined {
-  let oldest: number | undefined;
-  for (const seq of log.events.keys()) {
-    if (seq <= upper && (oldest === undefined || seq < oldest)) oldest = seq;
-  }
-  return oldest;
 }
 
 // Read the native ordered log, not the channel projection which folds outbound echoes.
@@ -156,9 +164,14 @@ async function hydrate() {
     text = await readFile(scanFile, "utf8");
   } catch (error) {
     if (record(error).code === "ENOENT") return;
-    throw error;
+    throw scanStoreError(error);
   }
-  const parsed = record(JSON.parse(text));
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = record(JSON.parse(text));
+  } catch (error) {
+    throw scanStoreError(error);
+  }
   const sessions = record(parsed.sessions);
   for (const [id, value] of Object.entries(sessions)) {
     const row = record(value);
@@ -180,32 +193,51 @@ async function hydrate() {
     const row = record(value);
     if (row.verdict !== "reading" && row.verdict !== "confirmed" && row.verdict !== "conflict") continue;
     if (!Number.isInteger(row.upper)) continue;
+    if (row.verdict === "reading" && !Number.isInteger(row.cursor)) continue;
     scans.set(key, {
       verdict: row.verdict,
       upper: row.upper as number,
       anchor: typeof row.anchor === "number" ? row.anchor : -1,
+      ...(Number.isInteger(row.cursor) ? { cursor: row.cursor as number } : {}),
       ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
     });
   }
 }
 
+function scanStoreError(error: unknown): Error {
+  const tagged = error instanceof Error ? error : new Error(String(error));
+  if (record(tagged).code !== "scan_store") Object.assign(tagged, { code: "scan_store" });
+  return tagged;
+}
+
 async function persist() {
-  if (!scanFile) return;
-  const sessions: Record<string, unknown> = {};
-  for (const [id, log] of logs) {
-    sessions[id] = {
-      high: log.high,
-      reachedStart: log.reachedStart,
-      events: [...log.events.values()].sort((a, b) => a.seq - b.seq),
-    };
-  }
-  const requests: Record<string, RequestScan> = {};
-  for (const [key, scan] of scans) requests[key] = scan;
-  const body = JSON.stringify({ sessions, requests });
-  await mkdir(dirname(scanFile), { recursive: true });
-  const temp = `${scanFile}.${process.pid}.tmp`;
-  await writeFile(temp, body, "utf8");
-  await rename(temp, scanFile);
+  const file = scanFile;
+  if (!file) return;
+  await enqueue(async () => {
+    if (failWrites > 0) {
+      failWrites -= 1;
+      throw scanStoreError(new Error("turn scan store failed"));
+    }
+    const sessions: Record<string, unknown> = {};
+    for (const [id, log] of logs) {
+      sessions[id] = {
+        high: log.high,
+        reachedStart: log.reachedStart,
+        events: [...log.events.values()].sort((a, b) => a.seq - b.seq),
+      };
+    }
+    const requests: Record<string, RequestScan> = {};
+    for (const [key, scan] of scans) requests[key] = scan;
+    const body = JSON.stringify({ sessions, requests });
+    const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(temp, body, "utf8");
+      await rename(temp, file);
+    } catch (error) {
+      throw scanStoreError(error);
+    }
+  });
 }
 
 function eventsUntil(log: SessionLog, upper: number): DshHistoryEvent[] {
@@ -241,8 +273,9 @@ export async function readTurnResult(id: string, request: string) {
   const log = sessionLog(id);
   let upper = prior?.verdict === "reading" ? prior.upper : undefined;
   let anchor = prior?.verdict === "reading" ? prior.anchor : log.high;
+  let cursor = prior?.verdict === "reading" ? prior.cursor : undefined;
   for (let page = 0; page < PAGE_BUDGET; page++) {
-    const before = upper === undefined ? undefined : oldestSeq(log, upper);
+    const before = upper === undefined ? undefined : cursor;
     if (upper !== undefined && before === undefined) return;
     const batch = await read(before);
     const older = [...batch.events].sort((a, b) => a.seq - b.seq);
@@ -263,15 +296,17 @@ export async function readTurnResult(id: string, request: string) {
     const newest = bounded[bounded.length - 1].seq;
     const oldest = bounded[0].seq;
     if (before !== undefined && newest >= before) return;
+    if (before !== undefined && newest !== before - 1 && !bounded.some(event => event.seq === before - 1)) return;
     for (const event of bounded) log.events.set(event.seq, event);
     log.high = Math.max(log.high, newest);
-    const connected = log.reachedStart && anchor >= 0 && oldest <= anchor;
+    cursor = oldest;
+    const connected = log.reachedStart && anchor >= 0 && oldest <= anchor + 1;
     if (!batch.hasMore) {
       log.reachedStart = true;
       return decide(key, id, request, limit);
     }
     if (connected) return decide(key, id, request, limit);
-    scans.set(key, { verdict: "reading", upper: limit, anchor });
+    scans.set(key, { verdict: "reading", upper: limit, anchor, cursor });
     await persist();
   }
 }
