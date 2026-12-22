@@ -8,7 +8,7 @@ type Reader = (beforeSeq?: number) => Promise<DshHistoryPage>;
 const readers = new Map<string, Set<Reader>>();
 const PAGE_BUDGET = 16;
 const SCAN_FORMAT = 2;
-const SCAN_ALGORITHM = 3;
+const SCAN_ALGORITHM = 4;
 
 interface SessionLog {
   events: Map<number, DshHistoryEvent>;
@@ -25,6 +25,8 @@ type Verdict = "reading" | "confirmed" | "conflict" | "closed";
 export type TurnClose =
   | { status: "completed"; summary: string }
   | { status: "completed"; quiet: true }
+  | { status: "completed"; empty: true }
+  | { status: "completed"; truncated: true; reason: "max-tokens"; summary?: string }
   | { status: "failed"; reason: string }
   | { status: "cancelled"; reason: string };
 
@@ -212,19 +214,24 @@ function assistantText(message: DshHistoryEvent | undefined): string | undefined
 }
 
 export function finalTurn(events: DshHistoryEvent[], request: string) {
-  const owned = ownedTurn(events, request);
-  if (!owned || owned.reason !== "completed" || !owned.message || !owned.ended) return;
-  return assistantText(owned.message);
+  const close = finalClose(events, request);
+  return close?.status === "completed" && "summary" in close && !("truncated" in close) ? close.summary : undefined;
 }
 
-/** Terminal fact for one request. A failure or quiet end is not a deliverable body. */
+/** Terminal fact for one request. Missing text is empty, not an explicit quiet. */
 export function finalClose(events: DshHistoryEvent[], request: string): TurnClose | undefined {
   const owned = ownedTurn(events, request);
   if (!owned) return;
-  if (owned.reason === "completed") {
+  if (owned.reason === "completed" || owned.reason === "max-tokens") {
     const summary = owned.ended ? assistantText(owned.message) : undefined;
+    if (owned.reason === "max-tokens") {
+      return summary
+        ? { status: "completed", truncated: true, reason: "max-tokens", summary }
+        : { status: "completed", truncated: true, reason: "max-tokens" };
+    }
+    if (summary === "QUIET") return { status: "completed", quiet: true };
     if (summary) return { status: "completed", summary };
-    if (!owned.message) return { status: "completed", quiet: true };
+    if (!owned.message || owned.ended) return { status: "completed", empty: true };
     return;
   }
   if (owned.reason === "failed" || owned.reason === "error") {
@@ -257,7 +264,9 @@ function conflicting(events: DshHistoryEvent[], request: string): boolean {
 }
 
 function closeOf(scan: RequestScan): TurnClose | undefined {
-  if (scan.verdict === "confirmed" && scan.summary) return { status: "completed", summary: scan.summary };
+  if (scan.verdict === "confirmed" && scan.summary && scan.summary !== "QUIET") {
+    return { status: "completed", summary: scan.summary };
+  }
   if (scan.verdict === "closed") return scan.close;
   return undefined;
 }
@@ -372,10 +381,16 @@ function eventsUntil(log: SessionLog, upper: number): DshHistoryEvent[] {
 
 function closeFromRow(value: unknown): TurnClose | undefined {
   const row = record(value);
-  if (row.status === "completed" && typeof row.summary === "string" && row.summary) {
+  if (row.status === "completed" && row.truncated === true && row.reason === "max-tokens") {
+    return typeof row.summary === "string" && row.summary
+      ? { status: "completed", truncated: true, reason: "max-tokens", summary: row.summary }
+      : { status: "completed", truncated: true, reason: "max-tokens" };
+  }
+  if (row.status === "completed" && typeof row.summary === "string" && row.summary && row.summary !== "QUIET") {
     return { status: "completed", summary: row.summary };
   }
   if (row.status === "completed" && row.quiet === true) return { status: "completed", quiet: true };
+  if (row.status === "completed" && row.empty === true) return { status: "completed", empty: true };
   if ((row.status === "failed" || row.status === "cancelled") && typeof row.reason === "string" && row.reason) {
     return { status: row.status, reason: row.reason };
   }
@@ -385,7 +400,7 @@ function closeFromRow(value: unknown): TurnClose | undefined {
 async function decide(key: string, id: string, request: string, upper: number): Promise<TurnClose | undefined> {
   const events = eventsUntil(sessionLog(id), upper);
   const close = finalClose(events, request);
-  if (close?.status === "completed" && "summary" in close) {
+  if (close?.status === "completed" && "summary" in close && !("truncated" in close) && close.summary !== "QUIET") {
     scans.set(key, { verdict: "confirmed", upper, anchor: sessionLog(id).covered, summary: close.summary, close });
     await persist();
     return close;
@@ -486,5 +501,7 @@ export async function readTurnClose(id: string, request: string) {
 
 export async function readTurnResult(id: string, request: string) {
   const close = await readTurnCloseScan(id, request);
-  return close?.status === "completed" && "summary" in close ? close.summary : undefined;
+  return close?.status === "completed" && "summary" in close && !("truncated" in close) && close.summary !== "QUIET"
+    ? close.summary
+    : undefined;
 }

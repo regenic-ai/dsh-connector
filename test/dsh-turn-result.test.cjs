@@ -515,7 +515,24 @@ it("closes a verified failure, quiet end, and cancel without a deliverable body"
     .filter(event => event.type !== "assistant/message")
     .map((event, seq) => ({ ...event, seq }));
   assert.equal(finalTurn(quiet, "A"), undefined);
-  assert.deepEqual(finalClose(quiet, "A"), { status: "completed", quiet: true });
+  assert.deepEqual(finalClose(quiet, "A"), { status: "completed", empty: true });
+  const explicit = trustedTurn("user", "A", "QUIET");
+  assert.equal(finalTurn(explicit, "A"), undefined);
+  assert.deepEqual(finalClose(explicit, "A"), { status: "completed", quiet: true });
+  const truncated = trustedTurn("user", "A", "半句").map(event => event.type === "turn/end"
+    ? { ...event, data: { turn: 1, reason: { kind: "max-tokens" } } }
+    : event);
+  assert.equal(finalTurn(truncated, "A"), undefined);
+  assert.deepEqual(finalClose(truncated, "A"), { status: "completed", truncated: true, reason: "max-tokens", summary: "半句" });
+  const truncatedEmpty = truncated
+    .filter(event => event.type !== "assistant/message")
+    .map((event, seq) => ({ ...event, seq }));
+  assert.deepEqual(finalClose(truncatedEmpty, "A"), { status: "completed", truncated: true, reason: "max-tokens" });
+  const truncatedConflict = mixedTurn("retry-rpc").map(event => event.type === "turn/end"
+    ? { ...event, data: { turn: 1, reason: { kind: "max-tokens" } } }
+    : event);
+  assert.equal(finalClose(truncatedConflict, "A"), undefined);
+  assert.equal(finalClose(truncatedConflict, "B"), undefined);
   const cancelled = trustedTurn("user", "A", "answer").map(event => event.type === "turn/end"
     ? { ...event, data: { turn: 1, reason: { kind: "cancelled" } } }
     : event);
@@ -577,7 +594,7 @@ it("does not reuse an unversioned confirmation, and a current cache still hits",
       assert.equal(await readTurnResult("old-ok", "a"), "answer");
       const saved = JSON.parse(await readFile(file, "utf8"));
       assert.equal(saved.format, 2);
-      assert.equal(saved.algorithm, 3);
+      assert.equal(saved.algorithm, 4);
       clearTurnScanMemory();
       const again = okReads;
       assert.equal(await readTurnResult("old-ok", "a"), "answer");

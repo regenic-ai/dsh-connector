@@ -564,7 +564,9 @@ describe("dshTaskExecutor", () => {
         assert.equal(handle.status, "failed");
         assert.equal(handle.output_proven, undefined);
         assert.equal(handle.request_closed, true);
-        assert.equal(handle.result.summary, "这一轮失败：failed");
+        assert.equal(handle.result.summary, "failed");
+        assert.equal(handle.result.kind, "error");
+        assert.equal(handle.result.reason, "failed");
       }
       const sessionOnly = await dshTaskExecutor.status(
         { id: "run-session", agent_thread_id: "dsh:session-fail", status: "running" },
