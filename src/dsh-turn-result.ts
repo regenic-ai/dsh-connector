@@ -7,6 +7,8 @@ import { classifyDshHistoryEvent } from "./dsh-session-poll-connector";
 type Reader = (beforeSeq?: number) => Promise<DshHistoryPage>;
 const readers = new Map<string, Set<Reader>>();
 const PAGE_BUDGET = 16;
+const SCAN_FORMAT = 2;
+const SCAN_ALGORITHM = 2;
 
 interface SessionLog {
   events: Map<number, DshHistoryEvent>;
@@ -35,6 +37,8 @@ let scanFile: string | undefined;
 let loaded = false;
 let failWrites = 0;
 let chain: Promise<void> = Promise.resolve();
+/** False until the loaded file was written by this format and algorithm. */
+let cacheCurrent = true;
 
 /** The next persisted writes fail. The previous file is left in place. */
 export function failTurnScanWrites(count: number) {
@@ -111,6 +115,25 @@ function advanceCovered(log: SessionLog) {
   log.covered = contiguousCovered(log.events, log.reachedStart);
 }
 
+/** Every seq from the oldest stored event through `upper` is present, and history has a start. */
+function coveredThrough(log: SessionLog, upper: number): boolean {
+  if (!log.reachedStart) return false;
+  const seqs = [...log.events.keys()].filter(seq => seq <= upper).sort((a, b) => a - b);
+  if (!seqs.length || seqs[seqs.length - 1] !== upper) return false;
+  for (let i = 1; i < seqs.length; i++) {
+    if (seqs[i] !== seqs[i - 1] + 1) return false;
+  }
+  return true;
+}
+
+/** `beforeSeq` that can bring back the earliest missing seq at or above `floor`. */
+function gapCursor(log: SessionLog, upper: number, floor: number): number | undefined {
+  for (let seq = floor; seq <= upper; seq++) {
+    if (!log.events.has(seq)) return seq + 1;
+  }
+  return undefined;
+}
+
 // Read the native ordered log, not the channel projection which folds outbound echoes.
 // Refuse partial turns, merged requests and non-final tool steps.
 export function finalTurn(events: DshHistoryEvent[], request: string) {
@@ -178,12 +201,18 @@ function conflicting(events: DshHistoryEvent[], request: string): boolean {
 async function hydrate() {
   if (loaded) return;
   loaded = true;
-  if (!scanFile) return;
+  if (!scanFile) {
+    cacheCurrent = true;
+    return;
+  }
   let text: string;
   try {
     text = await readFile(scanFile, "utf8");
   } catch (error) {
-    if (record(error).code === "ENOENT") return;
+    if (record(error).code === "ENOENT") {
+      cacheCurrent = true;
+      return;
+    }
     throw scanStoreError(error);
   }
   let parsed: Record<string, unknown>;
@@ -192,6 +221,7 @@ async function hydrate() {
   } catch (error) {
     throw scanStoreError(error);
   }
+  cacheCurrent = parsed.format === SCAN_FORMAT && parsed.algorithm === SCAN_ALGORITHM;
   const sessions = record(parsed.sessions);
   for (const [id, value] of Object.entries(sessions)) {
     const row = record(value);
@@ -214,6 +244,7 @@ async function hydrate() {
   for (const [key, value] of Object.entries(requests)) {
     const row = record(value);
     if (row.verdict !== "reading" && row.verdict !== "confirmed" && row.verdict !== "conflict") continue;
+    if (!cacheCurrent && row.verdict !== "reading") continue;
     if (!Number.isInteger(row.upper)) continue;
     if (row.verdict === "reading" && !Number.isInteger(row.cursor)) continue;
     const sessionId = key.split("\u0000")[0] ?? "";
@@ -255,12 +286,13 @@ async function persist() {
     }
     const requests: Record<string, RequestScan> = {};
     for (const [key, scan] of scans) requests[key] = scan;
-    const body = JSON.stringify({ sessions, requests });
+    const body = JSON.stringify({ format: SCAN_FORMAT, algorithm: SCAN_ALGORITHM, sessions, requests });
     const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await mkdir(dirname(file), { recursive: true });
       await writeFile(temp, body, "utf8");
       await rename(temp, file);
+      cacheCurrent = true;
     } catch (error) {
       throw scanStoreError(error);
     }
@@ -288,6 +320,21 @@ async function decide(key: string, id: string, request: string, upper: number) {
   await persist();
 }
 
+/** Confirm only after the stored range through `upper` has no hole. */
+async function settle(key: string, id: string, request: string, upper: number) {
+  const log = sessionLog(id);
+  if (!coveredThrough(log, upper)) {
+    const seqs = [...log.events.keys()];
+    const floor = seqs.length ? Math.min(...seqs) : 0;
+    const cursor = gapCursor(log, upper, floor);
+    if (cursor === undefined) return;
+    scans.set(key, { verdict: "reading", upper, anchor: log.covered, cursor });
+    await persist();
+    return;
+  }
+  return decide(key, id, request, upper);
+}
+
 export async function readTurnResult(id: string, request: string) {
   const set = readers.get(id);
   if (set?.size !== 1) return;
@@ -295,12 +342,17 @@ export async function readTurnResult(id: string, request: string) {
   await hydrate();
   const key = scanKey(id, request);
   const prior = scans.get(key);
-  if (prior?.verdict === "confirmed") return prior.summary;
-  if (prior?.verdict === "conflict") return;
+  if (prior?.verdict === "confirmed" || prior?.verdict === "conflict") {
+    if (cacheCurrent && coveredThrough(sessionLog(id), prior.upper)) {
+      return prior.verdict === "confirmed" ? prior.summary : undefined;
+    }
+    scans.delete(key);
+  }
+  const held = scans.get(key);
   const log = sessionLog(id);
-  let upper = prior?.verdict === "reading" ? prior.upper : undefined;
-  let anchor = prior?.verdict === "reading" ? prior.anchor : log.covered;
-  let cursor = prior?.verdict === "reading" ? prior.cursor : undefined;
+  let upper = held?.verdict === "reading" ? held.upper : undefined;
+  let anchor = held?.verdict === "reading" ? held.anchor : log.covered;
+  let cursor = held?.verdict === "reading" ? held.cursor : undefined;
   for (let page = 0; page < PAGE_BUDGET; page++) {
     const before = upper === undefined ? undefined : cursor;
     if (upper !== undefined && before === undefined) return;
@@ -310,7 +362,7 @@ export async function readTurnResult(id: string, request: string) {
       if (!batch.hasMore && upper !== undefined) {
         log.reachedStart = true;
         advanceCovered(log);
-        return decide(key, id, request, upper);
+        return settle(key, id, request, upper);
       }
       return;
     }
@@ -323,15 +375,22 @@ export async function readTurnResult(id: string, request: string) {
     if (!bounded.length) return;
     const newest = bounded[bounded.length - 1].seq;
     const oldest = bounded[0].seq;
-    if (before !== undefined && newest >= before) return;
-    if (before !== undefined && newest !== before - 1 && !bounded.some(event => event.seq === before - 1)) return;
+    const fillsGap = before !== undefined
+      && !log.events.has(before - 1)
+      && bounded.some(event => event.seq === before - 1);
+    if (before !== undefined && !fillsGap) {
+      if (newest >= before) return;
+      if (newest !== before - 1 && !bounded.some(event => event.seq === before - 1)) return;
+    }
     for (const event of bounded) log.events.set(event.seq, event);
     log.high = Math.max(log.high, newest);
     cursor = oldest;
+    const stuck = gapCursor(log, limit, oldest);
+    if (stuck !== undefined) cursor = stuck;
     if (!batch.hasMore) log.reachedStart = true;
     advanceCovered(log);
     const connected = log.reachedStart && anchor >= 0 && oldest <= anchor + 1;
-    if (!batch.hasMore || connected) return decide(key, id, request, limit);
+    if (!batch.hasMore || connected || stuck !== undefined) return settle(key, id, request, limit);
     scans.set(key, { verdict: "reading", upper: limit, anchor, cursor });
     await persist();
   }

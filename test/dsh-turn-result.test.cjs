@@ -1,4 +1,4 @@
-const { mkdtemp, readFile, rm } = require("node:fs/promises");
+const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { it } = require("node:test");
@@ -345,6 +345,119 @@ it("does not confirm a duplicated request while another scan still has a gap", a
       assert.equal(calls.length, reads);
     } finally { once(); }
   } finally {
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function holedLog(missing) {
+  return [
+    { type: "status", data: {}, seq: 0, time: 1 },
+    missing,
+    ...compactTurn("a", "answer", 2),
+  ];
+}
+
+it("does not confirm a page that skipped a sequence, and re-reads the hole", async () => {
+  const duplicate = { type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 1, time: 1 };
+  const ordinary = { type: "status", data: {}, seq: 1, time: 1 };
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  bindTurnScanFile(join(root, "scans.json"));
+  try {
+    for (const [id, missing, expected] of [
+      ["hole-dup", duplicate, undefined],
+      ["hole-plain", ordinary, "answer"],
+    ]) {
+      const events = holedLog(missing);
+      assert.equal(finalTurn(events, "a"), expected);
+      let reads = 0;
+      const dispose = bindTurnHistory(id, async before => {
+        reads += 1;
+        if (reads === 1) return { events: events.filter(event => event.seq !== 1), hasMore: false };
+        const visible = before === undefined ? events : events.filter(event => event.seq < before);
+        return { events: visible, hasMore: false };
+      });
+      try {
+        assert.equal(await readTurnResult(id, "a"), undefined);
+        assert.equal(reads, 1);
+        clearTurnScanMemory();
+        assert.equal(await readTurnResult(id, "a"), expected);
+        assert.equal(reads, 2);
+        const confirmed = reads;
+        assert.equal(await readTurnResult(id, "a"), expected);
+        assert.equal(reads, confirmed);
+      } finally { dispose(); }
+    }
+
+    const events = holedLog(ordinary);
+    let calls = 0;
+    const empty = bindTurnHistory("hole-empty", async before => {
+      calls += 1;
+      if (calls === 1) return { events: events.filter(event => event.seq !== 1), hasMore: true };
+      if (calls === 2) return { events: [], hasMore: false };
+      return { events, hasMore: false };
+    });
+    try {
+      assert.equal(await readTurnResult("hole-empty", "a"), undefined);
+      assert.equal(await readTurnResult("hole-empty", "a"), undefined);
+      assert.equal(await readTurnResult("hole-empty", "a"), "answer");
+    } finally { empty(); }
+  } finally {
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("does not reuse an unversioned confirmation, and a current cache still hits", async () => {
+  const unique = holedLog({ type: "status", data: {}, seq: 1, time: 1 });
+  const duplicated = holedLog({ type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 1, time: 1 });
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  const file = join(root, "scans.json");
+  const legacy = (id, events, summary) => JSON.stringify({
+    sessions: { [id]: { high: 7, reachedStart: true, events } },
+    requests: { [`${id}\u0000a`]: { verdict: "confirmed", upper: 7, anchor: 7, summary } },
+  });
+  try {
+    await writeFile(file, legacy("old-dup", duplicated.filter(event => event.seq !== 1), "answer"));
+    bindTurnScanFile(file);
+    let reads = 0;
+    const dispose = bindTurnHistory("old-dup", async () => {
+      reads += 1;
+      return { events: duplicated, hasMore: false };
+    });
+    try {
+      assert.equal(await readTurnResult("old-dup", "a"), undefined);
+      assert.equal(reads, 1);
+      assert.equal(finalTurn(duplicated, "a"), undefined);
+    } finally { dispose(); }
+
+    clearTurnScanMemory();
+    await writeFile(file, legacy("old-ok", unique, "answer"));
+    bindTurnScanFile(file);
+    failTurnScanWrites(1);
+    let okReads = 0;
+    const ok = bindTurnHistory("old-ok", async () => {
+      okReads += 1;
+      return { events: unique, hasMore: false };
+    });
+    try {
+      await assert.rejects(readTurnResult("old-ok", "a"), error => error && error.code === "scan_store");
+      assert.equal(JSON.parse(await readFile(file, "utf8")).format, undefined);
+      failTurnScanWrites(0);
+      clearTurnScanMemory();
+      assert.equal(await readTurnResult("old-ok", "a"), "answer");
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      assert.equal(saved.format, 2);
+      assert.equal(saved.algorithm, 2);
+      clearTurnScanMemory();
+      const again = okReads;
+      assert.equal(await readTurnResult("old-ok", "a"), "answer");
+      assert.equal(okReads, again);
+    } finally { ok(); }
+  } finally {
+    failTurnScanWrites(0);
     bindTurnScanFile(undefined);
     clearTurnScanMemory();
     await rm(root, { recursive: true, force: true });
