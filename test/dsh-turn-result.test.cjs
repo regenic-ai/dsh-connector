@@ -270,3 +270,83 @@ it("saves concurrent sessions without sharing a temp file and keeps the previous
     await rm(root, { recursive: true, force: true });
   }
 });
+
+function statusAt(seq) {
+  return { type: "status", data: {}, seq, time: 1 };
+}
+
+function duplicateTail(includeEarly) {
+  const events = [statusAt(0), includeEarly
+    ? { type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 1, time: 1 }
+    : statusAt(1)];
+  for (let seq = 2; seq <= 111; seq++) events.push(statusAt(seq));
+  events.push(...compactTurn("a", "answer", 112));
+  return events;
+}
+
+async function warmPrefix(id, events) {
+  const prefix = events.slice(0, 1);
+  const warm = bindTurnHistory(id, pageOf(prefix, 6));
+  try {
+    assert.equal(await readTurnResult(id, "seed"), undefined);
+  } finally { warm(); }
+}
+
+it("does not confirm a duplicated request while another scan still has a gap", async () => {
+  const events = duplicateTail(true);
+  assert.equal(finalTurn(events, "a"), undefined);
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  bindTurnScanFile(join(root, "scans.json"));
+  try {
+    await warmPrefix("mix", events);
+    const asked = [];
+    const dispose = bindTurnHistory("mix", async before => {
+      asked.push(before);
+      return pageOf(events, 6)(before);
+    });
+    try {
+      assert.equal(await readTurnResult("mix", "b"), undefined);
+      asked.length = 0;
+      assert.equal(await readTurnResult("mix", "a"), undefined);
+      assert.equal(asked[0], undefined);
+      clearTurnScanMemory();
+      asked.length = 0;
+      assert.equal(await readTurnResult("mix", "a"), undefined);
+      assert.equal(await readTurnResult("mix", "a"), finalTurn(events, "a"));
+    } finally { dispose(); }
+
+    clearTurnScanMemory();
+    bindTurnScanFile(join(root, "swap.json"));
+    await warmPrefix("swap", events);
+    const swap = bindTurnHistory("swap", pageOf(events, 6));
+    try {
+      assert.equal(await readTurnResult("swap", "a"), undefined);
+      assert.equal(await readTurnResult("swap", "b"), undefined);
+      assert.equal(await readTurnResult("swap", "a"), undefined);
+    } finally { swap(); }
+
+    clearTurnScanMemory();
+    const unique = duplicateTail(false);
+    assert.equal(finalTurn(unique, "a"), "answer");
+    bindTurnScanFile(join(root, "unique.json"));
+    await warmPrefix("only", unique);
+    const calls = [];
+    const once = bindTurnHistory("only", async before => {
+      calls.push(before);
+      return pageOf(unique, 6)(before);
+    });
+    try {
+      let result;
+      for (let i = 0; i < 4 && result !== "answer"; i++) result = await readTurnResult("only", "a");
+      assert.equal(result, "answer");
+      assert.equal(result, finalTurn(unique, "a"));
+      const reads = calls.length;
+      assert.equal(await readTurnResult("only", "a"), "answer");
+      assert.equal(calls.length, reads);
+    } finally { once(); }
+  } finally {
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});

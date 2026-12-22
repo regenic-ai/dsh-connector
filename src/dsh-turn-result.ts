@@ -10,7 +10,10 @@ const PAGE_BUDGET = 16;
 
 interface SessionLog {
   events: Map<number, DshHistoryEvent>;
+  /** Highest seq observed. A later page may still be missing below it. */
   high: number;
+  /** Highest seq of the gap-free prefix. Shared scans may anchor only on this. */
+  covered: number;
   reachedStart: boolean;
 }
 
@@ -81,7 +84,7 @@ function carriedRequest(data: unknown): string | undefined {
 function sessionLog(id: string): SessionLog {
   let log = logs.get(id);
   if (!log) {
-    log = { events: new Map(), high: -1, reachedStart: false };
+    log = { events: new Map(), high: -1, covered: -1, reachedStart: false };
     logs.set(id, log);
   }
   return log;
@@ -89,6 +92,23 @@ function sessionLog(id: string): SessionLog {
 
 function scanKey(id: string, request: string) {
   return `${id}\u0000${request}`;
+}
+
+/** The prefix is verified only when every seq from the oldest event through it is present. */
+function contiguousCovered(events: Map<number, DshHistoryEvent>, reachedStart: boolean): number {
+  if (!reachedStart) return -1;
+  const seqs = [...events.keys()].sort((a, b) => a - b);
+  if (!seqs.length) return -1;
+  let covered = seqs[0];
+  for (let i = 1; i < seqs.length; i++) {
+    if (seqs[i] !== covered + 1) break;
+    covered = seqs[i];
+  }
+  return covered;
+}
+
+function advanceCovered(log: SessionLog) {
+  log.covered = contiguousCovered(log.events, log.reachedStart);
 }
 
 // Read the native ordered log, not the channel projection which folds outbound echoes.
@@ -182,10 +202,12 @@ async function hydrate() {
         if (item && Number.isInteger(item.seq)) events.set(item.seq, item);
       }
     }
+    const reachedStart = row.reachedStart === true;
     logs.set(id, {
       events,
       high: typeof row.high === "number" ? row.high : -1,
-      reachedStart: row.reachedStart === true,
+      covered: contiguousCovered(events, reachedStart),
+      reachedStart,
     });
   }
   const requests = record(parsed.requests);
@@ -194,10 +216,14 @@ async function hydrate() {
     if (row.verdict !== "reading" && row.verdict !== "confirmed" && row.verdict !== "conflict") continue;
     if (!Number.isInteger(row.upper)) continue;
     if (row.verdict === "reading" && !Number.isInteger(row.cursor)) continue;
+    const sessionId = key.split("\u0000")[0] ?? "";
+    const covered = logs.get(sessionId)?.covered ?? -1;
+    let anchor = typeof row.anchor === "number" ? row.anchor : -1;
+    if (row.verdict === "reading" && anchor > covered) anchor = covered;
     scans.set(key, {
       verdict: row.verdict,
       upper: row.upper as number,
-      anchor: typeof row.anchor === "number" ? row.anchor : -1,
+      anchor,
       ...(Number.isInteger(row.cursor) ? { cursor: row.cursor as number } : {}),
       ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
     });
@@ -222,6 +248,7 @@ async function persist() {
     for (const [id, log] of logs) {
       sessions[id] = {
         high: log.high,
+        covered: log.covered,
         reachedStart: log.reachedStart,
         events: [...log.events.values()].sort((a, b) => a.seq - b.seq),
       };
@@ -248,12 +275,12 @@ async function decide(key: string, id: string, request: string, upper: number) {
   const events = eventsUntil(sessionLog(id), upper);
   const summary = finalTurn(events, request);
   if (summary) {
-    scans.set(key, { verdict: "confirmed", upper, anchor: sessionLog(id).high, summary });
+    scans.set(key, { verdict: "confirmed", upper, anchor: sessionLog(id).covered, summary });
     await persist();
     return summary;
   }
   if (conflicting(events, request)) {
-    scans.set(key, { verdict: "conflict", upper, anchor: sessionLog(id).high });
+    scans.set(key, { verdict: "conflict", upper, anchor: sessionLog(id).covered });
     await persist();
     return;
   }
@@ -272,7 +299,7 @@ export async function readTurnResult(id: string, request: string) {
   if (prior?.verdict === "conflict") return;
   const log = sessionLog(id);
   let upper = prior?.verdict === "reading" ? prior.upper : undefined;
-  let anchor = prior?.verdict === "reading" ? prior.anchor : log.high;
+  let anchor = prior?.verdict === "reading" ? prior.anchor : log.covered;
   let cursor = prior?.verdict === "reading" ? prior.cursor : undefined;
   for (let page = 0; page < PAGE_BUDGET; page++) {
     const before = upper === undefined ? undefined : cursor;
@@ -282,13 +309,14 @@ export async function readTurnResult(id: string, request: string) {
     if (!older.length) {
       if (!batch.hasMore && upper !== undefined) {
         log.reachedStart = true;
+        advanceCovered(log);
         return decide(key, id, request, upper);
       }
       return;
     }
     if (upper === undefined) {
       upper = older[older.length - 1].seq;
-      anchor = log.high;
+      anchor = log.covered;
     }
     const limit = upper;
     const bounded = older.filter(event => event.seq <= limit);
@@ -300,12 +328,10 @@ export async function readTurnResult(id: string, request: string) {
     for (const event of bounded) log.events.set(event.seq, event);
     log.high = Math.max(log.high, newest);
     cursor = oldest;
+    if (!batch.hasMore) log.reachedStart = true;
+    advanceCovered(log);
     const connected = log.reachedStart && anchor >= 0 && oldest <= anchor + 1;
-    if (!batch.hasMore) {
-      log.reachedStart = true;
-      return decide(key, id, request, limit);
-    }
-    if (connected) return decide(key, id, request, limit);
+    if (!batch.hasMore || connected) return decide(key, id, request, limit);
     scans.set(key, { verdict: "reading", upper: limit, anchor, cursor });
     await persist();
   }
