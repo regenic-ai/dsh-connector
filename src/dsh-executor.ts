@@ -1,4 +1,4 @@
-import { readTurnResult } from "./dsh-turn-result";
+import { readTurnClose, type TurnClose } from "./dsh-turn-result";
 import {
   handleFromWait,
   parseConversationThread,
@@ -249,17 +249,18 @@ export const dshTaskExecutor: TaskExecutor = {
     restoreDshUsageBaseline(thread.target, run.id, run.checkpoint);
     const request = run.checkpoint?.prompt_request_id;
     if (typeof request === "string" && request && handle.status !== "waiting_human") {
-      const summary = await readTurnResult(thread.target, request).catch((error: unknown) => {
+      const close = await readTurnClose(thread.target, request).catch((error: unknown) => {
         if (error && typeof error === "object" && (error as { code?: unknown }).code === "scan_store") throw error;
         return undefined;
       });
-      if (summary) {
+      if (close?.status === "completed" && "summary" in close) {
         return withRunUsage({
           external_run_id: sysoutId, agent_thread_id: sysoutId, status: "completed",
-          output_proven: true, result: { summary }, prompts: [],
-          transcript: { kind: "assistant", text: summary },
+          output_proven: true, result: { summary: close.summary }, prompts: [],
+          transcript: { kind: "assistant", text: close.summary },
         }, thread.target, run.id);
       }
+      if (close) return withRunUsage(closedHandle(sysoutId, close), thread.target, run.id);
       return handle;
     }
     if (handle.status === "completed" || handle.status === "failed") {
@@ -268,6 +269,26 @@ export const dshTaskExecutor: TaskExecutor = {
     return attachUsageCheckpoint(handle, thread.target, run);
   },
 };
+
+/** A verified end without a body. The reason is not an answer, and output stays unproven. */
+function closedHandle(sysoutId: string, close: Exclude<TurnClose, { summary: string }>): ExecutorRunHandle {
+  const reason = close.status === "completed" ? "这一轮没有新的回答" : close.status === "cancelled"
+    ? `这一轮已取消：${close.reason}`
+    : `这一轮失败：${close.reason}`;
+  return {
+    external_run_id: sysoutId,
+    agent_thread_id: sysoutId,
+    status: close.status,
+    request_closed: true,
+    result: { summary: reason },
+    prompts: [],
+    transcript: {
+      kind: "system",
+      text: reason,
+      turn: { state: "ended", ok: close.status === "completed", reason: close.status === "completed" ? "quiet" : close.reason },
+    },
+  } as ExecutorRunHandle;
+}
 
 function attachUsageCheckpoint(
   handle: ExecutorRunHandle,

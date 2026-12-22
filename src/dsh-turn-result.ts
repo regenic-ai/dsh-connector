@@ -8,7 +8,7 @@ type Reader = (beforeSeq?: number) => Promise<DshHistoryPage>;
 const readers = new Map<string, Set<Reader>>();
 const PAGE_BUDGET = 16;
 const SCAN_FORMAT = 2;
-const SCAN_ALGORITHM = 2;
+const SCAN_ALGORITHM = 3;
 
 interface SessionLog {
   events: Map<number, DshHistoryEvent>;
@@ -19,7 +19,14 @@ interface SessionLog {
   reachedStart: boolean;
 }
 
-type Verdict = "reading" | "confirmed" | "conflict";
+type Verdict = "reading" | "confirmed" | "conflict" | "closed";
+
+/** A turn that ended for one request. Only a completed body may be delivered. */
+export type TurnClose =
+  | { status: "completed"; summary: string }
+  | { status: "completed"; quiet: true }
+  | { status: "failed"; reason: string }
+  | { status: "cancelled"; reason: string };
 
 interface RequestScan {
   verdict: Verdict;
@@ -29,6 +36,7 @@ interface RequestScan {
   /** Next page starts before this seq. It is the oldest seq of the page just read. */
   cursor?: number;
   summary?: string;
+  close?: TurnClose;
 }
 
 const logs = new Map<string, SessionLog>();
@@ -85,6 +93,17 @@ function carriedRequest(data: unknown): string | undefined {
   return typeof id === "string" && /^[\x21-\x7e]{1,128}$/.test(id) ? id : undefined;
 }
 
+/**
+ * One request id for lookup, turn ownership, and conflict.
+ * Runtime context is not a request. A user message with a request id counts
+ * even when its kind is user-rpc, retry-rpc, or missing.
+ */
+function requestIdOf(event: DshHistoryEvent): string | undefined {
+  if (event.type !== "user/message") return undefined;
+  if (record(record(event.data).source).kind === "runtime-context") return undefined;
+  return carriedRequest(event.data);
+}
+
 function sessionLog(id: string): SessionLog {
   let log = logs.get(id);
   if (!log) {
@@ -134,10 +153,16 @@ function gapCursor(log: SessionLog, upper: number, floor: number): number | unde
   return undefined;
 }
 
+interface OwnedTurn {
+  reason: string;
+  message?: DshHistoryEvent;
+  ended: boolean;
+}
+
 // Read the native ordered log, not the channel projection which folds outbound echoes.
 // Refuse partial turns, merged requests and non-final tool steps.
-export function finalTurn(events: DshHistoryEvent[], request: string) {
-  const users = events.filter(e => e.type === "user/message" && record(record(e.data).source).rpcId === request);
+function ownedTurn(events: DshHistoryEvent[], request: string): OwnedTurn | undefined {
+  const users = events.filter(event => requestIdOf(event) === request);
   if (users.length !== 1) return;
   const index = events.indexOf(users[0]);
   let start = index;
@@ -154,8 +179,9 @@ export function finalTurn(events: DshHistoryEvent[], request: string) {
     if (e.seq !== events[i-1].seq + 1 || e.type === "turn/start") return;
     const d = record(e.data);
     if (d.turn !== undefined && d.turn !== turn) return;
-    if (e.type === "user/message" && record(d.source).kind === "user") {
-      if (i !== index || ++count > 1) return;
+    const carried = requestIdOf(e);
+    if (carried) {
+      if (carried !== request || i !== index || ++count > 1) return;
     }
     if (e.type === "step/start") {
       step = d.step;
@@ -163,8 +189,8 @@ export function finalTurn(events: DshHistoryEvent[], request: string) {
       ended = false;
     }
     if (e.type === "assistant/message") {
-      const carried = carriedRequest(e.data);
-      if (carried && carried !== request) return;
+      const answer = carriedRequest(e.data);
+      if (answer && answer !== request) return;
       if (ended || d.turn !== turn || d.step !== step || i <= index) return;
       message = e;
     }
@@ -172,16 +198,46 @@ export function finalTurn(events: DshHistoryEvent[], request: string) {
     if (e.type === "turn/end") {
       if (i <= index || count !== 1 || d.turn !== turn) return;
       const reason = record(d.reason).kind;
-      if (reason !== "completed" || !message || !ended) return;
-      const line = classifyDshHistoryEvent(message);
-      if (line?.purpose === "message" && line.kind === "assistant") return line.text.trim() || undefined;
-      return;
+      if (typeof reason !== "string" || !reason) return;
+      return { reason, message, ended };
     }
   }
 }
 
+function assistantText(message: DshHistoryEvent | undefined): string | undefined {
+  if (!message) return undefined;
+  const line = classifyDshHistoryEvent(message);
+  if (line?.purpose === "message" && line.kind === "assistant") return line.text.trim() || undefined;
+  return undefined;
+}
+
+export function finalTurn(events: DshHistoryEvent[], request: string) {
+  const owned = ownedTurn(events, request);
+  if (!owned || owned.reason !== "completed" || !owned.message || !owned.ended) return;
+  return assistantText(owned.message);
+}
+
+/** Terminal fact for one request. A failure or quiet end is not a deliverable body. */
+export function finalClose(events: DshHistoryEvent[], request: string): TurnClose | undefined {
+  const owned = ownedTurn(events, request);
+  if (!owned) return;
+  if (owned.reason === "completed") {
+    const summary = owned.ended ? assistantText(owned.message) : undefined;
+    if (summary) return { status: "completed", summary };
+    if (!owned.message) return { status: "completed", quiet: true };
+    return;
+  }
+  if (owned.reason === "failed" || owned.reason === "error") {
+    return { status: "failed", reason: owned.reason };
+  }
+  if (owned.reason === "cancelled" || owned.reason === "canceled" || owned.reason === "aborted") {
+    return { status: "cancelled", reason: owned.reason };
+  }
+  return;
+}
+
 function conflicting(events: DshHistoryEvent[], request: string): boolean {
-  const users = events.filter(e => e.type === "user/message" && record(record(e.data).source).rpcId === request);
+  const users = events.filter(event => requestIdOf(event) === request);
   if (users.length > 1) return true;
   if (users.length !== 1) return false;
   const index = events.indexOf(users[0]);
@@ -191,11 +247,19 @@ function conflicting(events: DshHistoryEvent[], request: string): boolean {
   for (let i = start + 1; i < events.length; i++) {
     const event = events[i];
     if (event.type === "turn/start") break;
+    const other = requestIdOf(event);
+    if (other && other !== request) return true;
     if (event.type !== "assistant/message") continue;
     const carried = carriedRequest(event.data);
     if (carried && carried !== request) return true;
   }
   return false;
+}
+
+function closeOf(scan: RequestScan): TurnClose | undefined {
+  if (scan.verdict === "confirmed" && scan.summary) return { status: "completed", summary: scan.summary };
+  if (scan.verdict === "closed") return scan.close;
+  return undefined;
 }
 
 async function hydrate() {
@@ -243,10 +307,12 @@ async function hydrate() {
   const requests = record(parsed.requests);
   for (const [key, value] of Object.entries(requests)) {
     const row = record(value);
-    if (row.verdict !== "reading" && row.verdict !== "confirmed" && row.verdict !== "conflict") continue;
+    if (row.verdict !== "reading" && row.verdict !== "confirmed" && row.verdict !== "conflict" && row.verdict !== "closed") continue;
     if (!cacheCurrent && row.verdict !== "reading") continue;
     if (!Number.isInteger(row.upper)) continue;
     if (row.verdict === "reading" && !Number.isInteger(row.cursor)) continue;
+    const close = closeFromRow(row.close);
+    if (row.verdict === "closed" && !close) continue;
     const sessionId = key.split("\u0000")[0] ?? "";
     const covered = logs.get(sessionId)?.covered ?? -1;
     let anchor = typeof row.anchor === "number" ? row.anchor : -1;
@@ -257,6 +323,7 @@ async function hydrate() {
       anchor,
       ...(Number.isInteger(row.cursor) ? { cursor: row.cursor as number } : {}),
       ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
+      ...(close ? { close } : {}),
     });
   }
 }
@@ -303,13 +370,30 @@ function eventsUntil(log: SessionLog, upper: number): DshHistoryEvent[] {
   return [...log.events.values()].filter(event => event.seq <= upper).sort((a, b) => a.seq - b.seq);
 }
 
-async function decide(key: string, id: string, request: string, upper: number) {
+function closeFromRow(value: unknown): TurnClose | undefined {
+  const row = record(value);
+  if (row.status === "completed" && typeof row.summary === "string" && row.summary) {
+    return { status: "completed", summary: row.summary };
+  }
+  if (row.status === "completed" && row.quiet === true) return { status: "completed", quiet: true };
+  if ((row.status === "failed" || row.status === "cancelled") && typeof row.reason === "string" && row.reason) {
+    return { status: row.status, reason: row.reason };
+  }
+  return undefined;
+}
+
+async function decide(key: string, id: string, request: string, upper: number): Promise<TurnClose | undefined> {
   const events = eventsUntil(sessionLog(id), upper);
-  const summary = finalTurn(events, request);
-  if (summary) {
-    scans.set(key, { verdict: "confirmed", upper, anchor: sessionLog(id).covered, summary });
+  const close = finalClose(events, request);
+  if (close?.status === "completed" && "summary" in close) {
+    scans.set(key, { verdict: "confirmed", upper, anchor: sessionLog(id).covered, summary: close.summary, close });
     await persist();
-    return summary;
+    return close;
+  }
+  if (close) {
+    scans.set(key, { verdict: "closed", upper, anchor: sessionLog(id).covered, close });
+    await persist();
+    return close;
   }
   if (conflicting(events, request)) {
     scans.set(key, { verdict: "conflict", upper, anchor: sessionLog(id).covered });
@@ -335,16 +419,16 @@ async function settle(key: string, id: string, request: string, upper: number) {
   return decide(key, id, request, upper);
 }
 
-export async function readTurnResult(id: string, request: string) {
+async function readTurnCloseScan(id: string, request: string): Promise<TurnClose | undefined> {
   const set = readers.get(id);
   if (set?.size !== 1) return;
   const [read] = set;
   await hydrate();
   const key = scanKey(id, request);
   const prior = scans.get(key);
-  if (prior?.verdict === "confirmed" || prior?.verdict === "conflict") {
+  if (prior?.verdict === "confirmed" || prior?.verdict === "conflict" || prior?.verdict === "closed") {
     if (cacheCurrent && coveredThrough(sessionLog(id), prior.upper)) {
-      return prior.verdict === "confirmed" ? prior.summary : undefined;
+      return closeOf(prior);
     }
     scans.delete(key);
   }
@@ -394,4 +478,13 @@ export async function readTurnResult(id: string, request: string) {
     scans.set(key, { verdict: "reading", upper: limit, anchor, cursor });
     await persist();
   }
+}
+
+export async function readTurnClose(id: string, request: string) {
+  return readTurnCloseScan(id, request);
+}
+
+export async function readTurnResult(id: string, request: string) {
+  const close = await readTurnCloseScan(id, request);
+  return close?.status === "completed" && "summary" in close ? close.summary : undefined;
 }

@@ -3,7 +3,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { it } = require("node:test");
 const assert = require("node:assert/strict");
-const { finalTurn, bindTurnHistory, bindTurnScanFile, clearTurnScanMemory, failTurnScanWrites, readTurnResult } = require("../dist/dsh-turn-result");
+const { finalTurn, finalClose, bindTurnHistory, bindTurnScanFile, clearTurnScanMemory, failTurnScanWrites, readTurnResult, readTurnClose } = require("../dist/dsh-turn-result");
 
 function turn(id, number, text, start = 0) {
   const step = { turn: number, step: 1 };
@@ -410,6 +410,133 @@ it("does not confirm a page that skipped a sequence, and re-reads the hole", asy
   }
 });
 
+function mixedTurn(kind) {
+  const step = { turn: 1, step: 1 };
+  const second = kind === undefined ? { source: { rpcId: "B" } } : { source: { kind, rpcId: "B" } };
+  return [
+    ["turn/start", { turn: 1 }],
+    ["step/start", step],
+    ["user/message", { source: { kind: "user", rpcId: "A" } }],
+    ["user/message", second],
+    ["assistant/message", { ...step, message: { role: "assistant", content: [{ type: "text", text: "answer" }] } }],
+    ["step/end", step],
+    ["turn/end", { turn: 1, reason: { kind: "completed" } }],
+  ].map(([type, data], seq) => ({ type, data, seq, time: 100 }));
+}
+
+function trustedTurn(kind, id, text) {
+  const step = { turn: 1, step: 1 };
+  const source = kind === undefined ? { rpcId: id } : { kind, rpcId: id };
+  return [
+    ["turn/start", { turn: 1 }],
+    ["step/start", step],
+    ["user/message", { source }],
+    ["user/message", { source: { kind: "runtime-context" } }],
+    ["assistant/message", { ...step, message: { role: "assistant", content: [{ type: "text", text }] } }],
+    ["step/end", step],
+    ["turn/end", { turn: 1, reason: { kind: "completed" } }],
+  ].map(([type, data], seq) => ({ type, data, seq, time: 100 }));
+}
+
+it("does not give an unowned answer to either request in a mixed turn", async () => {
+  for (const kind of ["user", "retry-rpc", "user-rpc", undefined]) {
+    const events = mixedTurn(kind);
+    assert.equal(finalTurn(events, "A"), undefined);
+    assert.equal(finalTurn(events, "B"), undefined);
+    assert.equal(finalClose(events, "A"), undefined);
+    assert.equal(finalClose(events, "B"), undefined);
+  }
+  for (const kind of ["user", "user-rpc", "retry-rpc", undefined]) {
+    assert.equal(finalTurn(trustedTurn(kind, "A", "kept"), "A"), "kept");
+  }
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  bindTurnScanFile(join(root, "scans.json"));
+  try {
+    const events = mixedTurn("retry-rpc");
+    const dispose = bindTurnHistory("mixed", pageOf(events, 2));
+    try {
+      for (let i = 0; i < 8; i++) assert.equal(await readTurnResult("mixed", "A"), undefined);
+      assert.equal(await readTurnResult("mixed", "B"), undefined);
+      clearTurnScanMemory();
+      for (let i = 0; i < 8; i++) assert.equal(await readTurnResult("mixed", "A"), undefined);
+      assert.equal(await readTurnResult("mixed", "B"), undefined);
+    } finally { dispose(); }
+  } finally {
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("rechecks an older confirmation that attributed a mixed turn", async () => {
+  const events = mixedTurn("retry-rpc");
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  const file = join(root, "scans.json");
+  await writeFile(file, JSON.stringify({
+    format: 2,
+    algorithm: 2,
+    sessions: { old: { high: 6, reachedStart: true, events } },
+    requests: { "old\u0000A": { verdict: "confirmed", upper: 6, anchor: 6, summary: "answer" } },
+  }));
+  bindTurnScanFile(file);
+  let reads = 0;
+  const dispose = bindTurnHistory("old", async () => {
+    reads += 1;
+    return { events, hasMore: false };
+  });
+  try {
+    assert.equal(await readTurnResult("old", "A"), undefined);
+    assert.equal(reads, 1);
+    assert.equal(finalTurn(events, "A"), undefined);
+    clearTurnScanMemory();
+    const again = bindTurnHistory("old", async () => { throw new Error("conflict should stay cached"); });
+    try {
+      assert.equal(await readTurnResult("old", "A"), undefined);
+    } finally { again(); }
+  } finally {
+    dispose();
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("closes a verified failure, quiet end, and cancel without a deliverable body", async () => {
+  const failed = trustedTurn("user", "A", "answer")
+    .filter(event => event.type !== "assistant/message" && event.type !== "step/end")
+    .map((event, seq) => ({
+      ...event,
+      seq,
+      data: event.type === "turn/end" ? { turn: 1, reason: { kind: "failed" } } : event.data,
+    }));
+  assert.equal(finalTurn(failed, "A"), undefined);
+  assert.deepEqual(finalClose(failed, "A"), { status: "failed", reason: "failed" });
+  const quiet = trustedTurn("user", "A", "answer")
+    .filter(event => event.type !== "assistant/message")
+    .map((event, seq) => ({ ...event, seq }));
+  assert.equal(finalTurn(quiet, "A"), undefined);
+  assert.deepEqual(finalClose(quiet, "A"), { status: "completed", quiet: true });
+  const cancelled = trustedTurn("user", "A", "answer").map(event => event.type === "turn/end"
+    ? { ...event, data: { turn: 1, reason: { kind: "cancelled" } } }
+    : event);
+  assert.equal(finalTurn(cancelled, "A"), undefined);
+  assert.deepEqual(finalClose(cancelled, "A"), { status: "cancelled", reason: "cancelled" });
+  const root = await mkdtemp(join(tmpdir(), "dsh-turn-"));
+  bindTurnScanFile(join(root, "scans.json"));
+  const dispose = bindTurnHistory("failed-turn", async () => ({ events: failed, hasMore: false }));
+  try {
+    assert.equal(await readTurnResult("failed-turn", "A"), undefined);
+    assert.deepEqual(await readTurnClose("failed-turn", "A"), { status: "failed", reason: "failed" });
+    clearTurnScanMemory();
+    assert.deepEqual(await readTurnClose("failed-turn", "A"), { status: "failed", reason: "failed" });
+  } finally {
+    dispose();
+    bindTurnScanFile(undefined);
+    clearTurnScanMemory();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("does not reuse an unversioned confirmation, and a current cache still hits", async () => {
   const unique = holedLog({ type: "status", data: {}, seq: 1, time: 1 });
   const duplicated = holedLog({ type: "user/message", data: { source: { kind: "user", rpcId: "a" } }, seq: 1, time: 1 });
@@ -450,7 +577,7 @@ it("does not reuse an unversioned confirmation, and a current cache still hits",
       assert.equal(await readTurnResult("old-ok", "a"), "answer");
       const saved = JSON.parse(await readFile(file, "utf8"));
       assert.equal(saved.format, 2);
-      assert.equal(saved.algorithm, 2);
+      assert.equal(saved.algorithm, 3);
       clearTurnScanMemory();
       const again = okReads;
       assert.equal(await readTurnResult("old-ok", "a"), "answer");
