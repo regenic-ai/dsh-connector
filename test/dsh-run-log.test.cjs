@@ -33,4 +33,34 @@ describe("FileDshRunLog", () => {
     assert.equal(listed.length, 1);
     assert.equal(listed[0].run_id, "run-1");
   });
+
+  it("keeps the latest journal state for the same seq", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dsh-run-log-"));
+    roots.push(root);
+    const log = new FileDshRunLog(join(root, "runs.jsonl"));
+    await log.append({
+      run_id: "prompt-kept",
+      seq: 0,
+      task: "Hello",
+      stdout: "",
+      started_at: "2026-08-21T00:00:00.000Z",
+      finished_at: "2026-08-21T00:00:00.000Z",
+      request_id: "prompt-kept",
+      status: "claimed",
+    });
+    await log.append({
+      run_id: "prompt-kept",
+      seq: 0,
+      task: "Hello",
+      stdout: "Hi",
+      started_at: "2026-08-21T00:00:00.000Z",
+      finished_at: "2026-08-21T00:00:01.000Z",
+      request_id: "prompt-kept",
+      status: "completed",
+    });
+    const listed = await log.list();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].status, "completed");
+    assert.equal(listed[0].stdout, "Hi");
+  });
 });

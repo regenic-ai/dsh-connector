@@ -1,8 +1,8 @@
-import { DshApiError, type DshCliClient, type DshHistoryPage, runsToHistoryPage } from "./dsh-cli-client";
+import { DshApiError, type DshCliClient, type DshCliRun, type DshHistoryPage, runsToHistoryPage } from "./dsh-cli-client";
 import type { DshRunLog } from "./dsh-run-log";
 
 export class DshCliSessionClient {
-  private readonly inflight = new Map<string, Promise<{ accepted: true; rpc_id: string }>>();
+  private readonly inflight = new Map<string, { text: string; promise: Promise<{ accepted: true; rpc_id: string }> }>();
 
   constructor(
     private readonly runLog: DshRunLog,
@@ -42,16 +42,21 @@ export class DshCliSessionClient {
     const requestId = suppliedPromptRequestId(input.requestId);
     if (requestId) {
       const pending = this.inflight.get(requestId);
-      if (pending) return pending;
-      const replay = this.replayOrSubmit(requestId, text);
-      this.inflight.set(requestId, replay);
+      if (pending) {
+        if (pending.text !== text) {
+          throw new DshApiError("DSH requestId was already used with different content", "bad-request");
+        }
+        return pending.promise;
+      }
+      const promise = this.runLog.exclusive(() => this.replayOrSubmit(requestId, text));
+      this.inflight.set(requestId, { text, promise });
       try {
-        return await replay;
+        return await promise;
       } finally {
         this.inflight.delete(requestId);
       }
     }
-    return this.submit(text);
+    return this.runLog.exclusive(() => this.submit(text));
   }
 
   private async replayOrSubmit(
@@ -65,7 +70,20 @@ export class DshCliSessionClient {
       if (existing.task !== text) {
         throw new DshApiError("DSH requestId was already used with different content", "bad-request");
       }
-      return { accepted: true, rpc_id: requestId };
+      const status = existing.status ?? "completed";
+      if (status === "completed") {
+        return { accepted: true, rpc_id: requestId };
+      }
+      if (status === "claimed") {
+        return this.execute(existing, requestId);
+      }
+      if (status === "running") {
+        await this.runLog.append({ ...existing, status: "uncertain" });
+      }
+      if (status === "failed") {
+        throw new DshApiError("DSH CLI request failed", "internal");
+      }
+      throw new DshApiError("DSH CLI request result is unknown", "internal");
     }
     return this.submit(text, requestId);
   }
@@ -78,9 +96,42 @@ export class DshCliSessionClient {
       (max, run) => Math.max(max, run.seq),
       -1,
     ) + 1;
-    const run = await this.client!.run(text, nextSeq);
-    await this.runLog.append(requestId ? { ...run, request_id: requestId } : run);
-    return { accepted: true, rpc_id: requestId ?? run.run_id };
+    const claimed: DshCliRun = {
+      run_id: requestId ?? `cli-${nextSeq}`,
+      seq: nextSeq,
+      task: text,
+      stdout: "",
+      started_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+      status: "claimed",
+      ...(requestId ? { request_id: requestId } : {}),
+    };
+    await this.runLog.append(claimed);
+    return this.execute(claimed, requestId);
+  }
+
+  private async execute(
+    claimed: DshCliRun,
+    requestId?: string,
+  ): Promise<{ accepted: true; rpc_id: string }> {
+    await this.runLog.append({ ...claimed, status: "running" });
+    try {
+      const run = await this.client!.run(claimed.task, claimed.seq);
+      await this.runLog.append({
+        ...run,
+        seq: claimed.seq,
+        request_id: requestId ?? claimed.request_id,
+        status: "completed",
+      });
+      return { accepted: true, rpc_id: requestId ?? run.run_id };
+    } catch (error) {
+      await this.runLog.append({
+        ...claimed,
+        status: "failed",
+        finished_at: new Date().toISOString(),
+      });
+      throw error;
+    }
   }
 }
 

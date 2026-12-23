@@ -37,6 +37,8 @@ export type DshSpawn = (input: {
   timeout_ms: number;
 }) => Promise<DshSpawnResult>;
 
+export type DshCliRunStatus = "claimed" | "running" | "completed" | "failed" | "uncertain";
+
 export interface DshCliRun {
   run_id: string;
   seq: number;
@@ -46,6 +48,8 @@ export interface DshCliRun {
   finished_at: string;
   /** Caller-supplied prompt identity. Older journals omit this and use run_id. */
   request_id?: string;
+  /** Absent on older journals, which are treated as completed. */
+  status?: DshCliRunStatus;
 }
 
 export interface DshCliClientOptions {
@@ -139,6 +143,7 @@ export function runsToHistoryPage(
     const turn = run.seq + 1;
     const requestId = run.request_id?.trim() || run.run_id;
     const step = { turn, step: 1 };
+    const status = run.status ?? "completed";
     events.push({
       type: "turn/start",
       seq: seq++,
@@ -160,7 +165,7 @@ export function runsToHistoryPage(
         source: { kind: "user", rpcId: requestId },
       },
     });
-    if (run.stdout.length > 0) {
+    if (status === "completed" && run.stdout.length > 0) {
       events.push({
         type: "assistant/message",
         seq: seq++,
@@ -171,18 +176,20 @@ export function runsToHistoryPage(
         },
       });
     }
-    events.push({
-      type: "step/end",
-      seq: seq++,
-      time: Number.isFinite(finished) ? finished : 0,
-      data: step,
-    });
-    events.push({
-      type: "turn/end",
-      seq: seq++,
-      time: Number.isFinite(finished) ? finished : 0,
-      data: { turn, reason: { kind: "completed" } },
-    });
+    if (status === "completed" || status === "failed") {
+      events.push({
+        type: "step/end",
+        seq: seq++,
+        time: Number.isFinite(finished) ? finished : 0,
+        data: step,
+      });
+      events.push({
+        type: "turn/end",
+        seq: seq++,
+        time: Number.isFinite(finished) ? finished : 0,
+        data: { turn, reason: { kind: status === "failed" ? "failed" : "completed" } },
+      });
+    }
   }
   return pageHistoryEvents(events, input);
 }
