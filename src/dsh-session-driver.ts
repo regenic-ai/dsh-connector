@@ -449,8 +449,8 @@ export const dshSessionDriver: ChannelDriver = {
     };
   },
 
-  async probeCatalog({ env }) {
-    return probeDshCatalog({ env });
+  async probeCatalog({ env, installations }) {
+    return probeDshCatalog({ env, installations });
   },
 
   promptSnapshot(installation, thread) {

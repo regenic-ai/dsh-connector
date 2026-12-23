@@ -40,7 +40,7 @@ export const dshLocaleTables = defineLocaleTables({
       "This kernel needs that version. Run the command yourself, then start dsh web again.",
     "setup.web.title": "Start the local web server",
     "setup.web.body":
-      "Starts dsh web on port 3080. When DSH is already listening there, including while it waits for a token, the command finishes.",
+      "Starts dsh web on port 3080. If the port is occupied, check that the listener is local dsh web before entering credentials.",
     "setup.token.title": "Configure a token if the server requires one",
     "setup.token.body":
       "If dsh web requires a token, enter its token value in the DSH web token field below. Do not paste the full browser URL; the token is stored securely for this installation.",
@@ -54,6 +54,8 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.webMissing":
       "dsh must work in your terminal first. Then start dsh web --port 3080.",
     "probe.webDown": "Start dsh web --port 3080 first.",
+    "probe.wrongTarget": "Cannot confirm local dsh web on port {port}. Check port forwarding before changing credentials.",
+    "probe.webDownPort": "Start dsh web --port {port} first.",
     "probe.webUnauthorized":
       "dsh web is reachable and requires a token. Enter the token value in the DSH web token field below; do not paste the full browser URL.",
     "probe.webIncompatible":
@@ -114,7 +116,7 @@ export const dshLocaleTables = defineLocaleTables({
       "这个内核需要这个版本。请自己运行下面的命令，然后重新启动 dsh web。",
     "setup.web.title": "启动本机 web 服务",
     "setup.web.body":
-      "在 3080 上启动 dsh web。这里已经是 dsh web 时，包括还在等 token，命令会直接结束。",
+      "在 3080 上启动 dsh web。端口已占用时，请确认监听者是本机 dsh web 后再输入令牌。",
     "setup.token.title": "如果服务器要求，在此配置 token",
     "setup.token.body":
       "如果 dsh web 要求 token，请在下方的 DSH Web token 栏填写 token 值。不要粘贴完整浏览器 URL；token 会按此安装安全保存。",
@@ -128,6 +130,8 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.webMissing":
       "先让终端里的 dsh 能用。然后运行 dsh web --port 3080。",
     "probe.webDown": "先启动 dsh web --port 3080。",
+    "probe.wrongTarget": "无法确认 {port} 端口由本机 dsh web 监听。请先检查端口转发，暂勿更换令牌。",
+    "probe.webDownPort": "先启动 dsh web --port {port}。",
     "probe.webUnauthorized":
       "dsh web 可访问，但要求 token。请在下方的 DSH Web token 栏填写 token 值，不要粘贴完整浏览器 URL。",
     "probe.webIncompatible":
