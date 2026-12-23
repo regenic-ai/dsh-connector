@@ -15,7 +15,11 @@ import {
 } from "@regenic/connector-contract";
 import { dshLocaleTables } from "./locales";
 import { resolveOperatorDshBaseUrl } from "./dsh-url";
-import { ensureDshContextPatch } from "./dsh-context-patch";
+import {
+  dshScheduleInstruction,
+  ensureDshContextPatch,
+  listDshContextTools,
+} from "./dsh-context-patch";
 import {
   dshUsageCheckpoint,
   rememberDshUsageBaseline,
@@ -126,14 +130,29 @@ export const dshTaskExecutor: TaskExecutor = {
     const selfServe = access?.agent_key && input.conversation?.task
       ? (await ensureDshContextPatch(access, ctx.env).catch(() => ({ ready: false }))).ready
       : false;
+    const tools = selfServe && access
+      ? await listDshContextTools(access)
+      : { names: [], schedule: false };
     const prepared = await prepareLocalAgentStart(input, ctx, {
       local,
       self_serve: selfServe,
       ...(selfServe && access?.run_id ? { self_serve_fields: { run_id: access.run_id } } : {}),
     });
+    const occurrence = input.mode === "unattended";
+    const prompt = [
+      input.task_instruction,
+      selfServe ? dshScheduleInstruction({
+        tools,
+        run_id: access?.run_id,
+        occurrence,
+        timezone: typeof input.recipe.executor_config?.timezone === "string"
+          ? input.recipe.executor_config.timezone
+          : undefined,
+      }) : "",
+    ].filter(Boolean).join("\n\n");
     const stdin = composeDshStdin({
       skill: dshSkillOf(input.recipe.executor_config),
-      prompt: input.task_instruction,
+      prompt,
       evidence_text: prepared.evidence_text,
     });
     const prior = input.continue_thread_id?.trim();
@@ -183,7 +202,10 @@ export const dshTaskExecutor: TaskExecutor = {
       if (!sysoutId) {
         throw new Error("DSH executor cannot take more input");
       }
-      await ctx.writeStdin(parseConversationThread(sysoutId), followUp);
+      await ctx.writeStdin(
+        parseConversationThread(sysoutId),
+        `${followUp}\n\nUse Regenic scheduling tools for recurring work. Report only a Core receipt. Do not create a local timer.`,
+      );
     }
     if (input.answer) {
       const sysoutId = input.run.agent_thread_id ?? input.run.external_run_id;

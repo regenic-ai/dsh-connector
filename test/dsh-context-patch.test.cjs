@@ -7,8 +7,10 @@ const { describe, it } = require("node:test");
 const {
   DSH_CONTEXT_PATCH_BEGIN,
   dshContextPatchBlock,
+  dshScheduleInstruction,
   dshTaskExecutor,
   ensureDshContextPatch,
+  listDshContextTools,
   upsertDshContextPatch,
 } = require("../dist");
 
@@ -132,8 +134,25 @@ describe("dshTaskExecutor self-serve start", () => {
   async function kernel(connected) {
     const server = createServer((request, response) => {
       request.resume();
+      let raw = "";
+      request.on("data", (chunk) => { raw += chunk; });
       request.on("end", () => {
+        const body = raw ? JSON.parse(raw) : {};
         response.setHeader("content-type", "application/json");
+        if (body.method === "tools/list") {
+          response.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              tools: [
+                { name: "read_task_conversation" },
+                { name: "list_schedules" },
+                { name: "create_schedule" },
+              ],
+            },
+          }));
+          return;
+        }
         response.end(JSON.stringify({
           jsonrpc: "2.0", id: 1, result: { agent_connected_at: connected ? Date.now() : null },
         }));
@@ -154,6 +173,9 @@ describe("dshTaskExecutor self-serve start", () => {
       await dshTaskExecutor.start(run, ctx({ DSH_HOME: home }, written));
       assert.equal(written[0]["AGENTS.md"].includes("A: earlier chat"), false);
       assert.match(written[0]["AGENTS.md"], /Pass run_id "run-1"/);
+      const tools = await listDshContextTools({ ...access, url: stub.url });
+      assert.equal(tools.schedule, true);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /create_schedule/);
     } finally {
       await stub.close();
     }

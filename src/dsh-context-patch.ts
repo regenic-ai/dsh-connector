@@ -121,6 +121,70 @@ export async function ensureDshContextPatch(
   return { ready: await waitForDshContextConnect(access, since, options) };
 }
 
+export interface DshDiscoveredTools {
+  names: string[];
+  schedule: boolean;
+}
+
+/** Live tools/list for the current MCP transport. A patch file alone is not proof. */
+export async function listDshContextTools(
+  access: Pick<WorkContextAccess, "url" | "agent_key">,
+  options: DshContextPatchOptions = {},
+): Promise<DshDiscoveredTools> {
+  if (!access.agent_key) return { names: [], schedule: false };
+  const fetcher = options.fetch ?? fetch;
+  try {
+    const response = await fetcher(access.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${access.agent_key}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    if (!response.ok) return { names: [], schedule: false };
+    const body = await response.json() as { result?: { tools?: Array<{ name?: unknown }> } };
+    const names = (body.result?.tools ?? [])
+      .map((tool) => typeof tool.name === "string" ? tool.name : "")
+      .filter(Boolean);
+    return {
+      names,
+      schedule: names.includes("create_schedule") && names.includes("list_schedules"),
+    };
+  } catch {
+    return { names: [], schedule: false };
+  }
+}
+
+export function dshScheduleInstruction(input: {
+  tools: DshDiscoveredTools;
+  run_id?: string;
+  occurrence?: boolean;
+  timezone?: string;
+}): string {
+  if (!input.tools.schedule) {
+    return "Regenic scheduling tools are unavailable. Do not claim that a schedule was created.";
+  }
+  const zone = input.timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (input.occurrence) {
+    return [
+      "This is a scheduled occurrence. Perform the saved instruction once.",
+      "Do not create, update, pause or resume schedules.",
+      `Available tools: ${input.tools.names.join(", ")}.`,
+      input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
+    ].filter(Boolean).join(" ");
+  }
+  return [
+    "Use Regenic tools for recurring work.",
+    "Ask for a missing time or an ambiguous target.",
+    "Report only the state in the Core receipt.",
+    "Never substitute a local DSH timer.",
+    `Current time zone: ${zone}.`,
+    `Available tools: ${input.tools.names.join(", ")}.`,
+    input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
+  ].filter(Boolean).join(" ");
+}
+
 /** True once an agent holding the agent key has listed the tools at or after `since`. */
 export async function waitForDshContextConnect(
   access: Pick<WorkContextAccess, "url" | "agent_key">,
