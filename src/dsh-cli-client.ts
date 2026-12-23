@@ -44,6 +44,8 @@ export interface DshCliRun {
   stdout: string;
   started_at: string;
   finished_at: string;
+  /** Caller-supplied prompt identity. Older journals omit this and use run_id. */
+  request_id?: string;
 }
 
 export interface DshCliClientOptions {
@@ -129,28 +131,58 @@ export function runsToHistoryPage(
   input: { maxMessages?: number; beforeSeq?: number } = {},
 ): DshHistoryPage {
   const events: DshHistoryEvent[] = [];
+  let seq = 0;
   for (const run of runs) {
     const started = Date.parse(run.started_at);
     const finished = Date.parse(run.finished_at);
+    // CLI invocations are exclusive and serial. The journal is the turn boundary.
+    const turn = run.seq + 1;
+    const requestId = run.request_id?.trim() || run.run_id;
+    const step = { turn, step: 1 };
+    events.push({
+      type: "turn/start",
+      seq: seq++,
+      time: Number.isFinite(started) ? started : 0,
+      data: { turn },
+    });
+    events.push({
+      type: "step/start",
+      seq: seq++,
+      time: Number.isFinite(started) ? started : 0,
+      data: step,
+    });
     events.push({
       type: "user/message",
-      seq: run.seq * 2,
+      seq: seq++,
       time: Number.isFinite(started) ? started : 0,
       data: {
         content: [{ type: "text", text: run.task }],
-        source: { kind: "user" },
+        source: { kind: "user", rpcId: requestId },
       },
     });
     if (run.stdout.length > 0) {
       events.push({
         type: "assistant/message",
-        seq: run.seq * 2 + 1,
+        seq: seq++,
         time: Number.isFinite(finished) ? finished : 0,
         data: {
+          ...step,
           message: { content: [{ type: "text", text: run.stdout }] },
         },
       });
     }
+    events.push({
+      type: "step/end",
+      seq: seq++,
+      time: Number.isFinite(finished) ? finished : 0,
+      data: step,
+    });
+    events.push({
+      type: "turn/end",
+      seq: seq++,
+      time: Number.isFinite(finished) ? finished : 0,
+      data: { turn, reason: { kind: "completed" } },
+    });
   }
   return pageHistoryEvents(events, input);
 }

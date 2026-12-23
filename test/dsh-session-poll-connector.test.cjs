@@ -29,19 +29,22 @@ describe("DshSessionPollConnector", () => {
     const connector = createConnector(new MemoryDshRunLog([run(0, "Hello", "Hi")]));
     const result = await connector.poll(null);
 
-    assert.equal(result.next_cursor, "1");
+    assert.equal(result.next_cursor, "5");
     assert.deepEqual(result.poll_hint, {
       live_seeded: true,
       history_pending: false,
     });
     assert.equal(result.batch.records[0].external_id, "dsh-main:0");
-    assert.equal(result.batch.records[0].actor.id, "user");
-    assert.deepEqual(result.batch.records[0].direction_tags, ["outbound"]);
-    assert.equal(surfaceKind(result.batch.records[0]), "user");
-    assert.equal(result.batch.records[1].external_id, "dsh-main:1");
-    assert.equal(result.batch.records[1].actor.id, "assistant");
-    assert.deepEqual(result.batch.records[1].direction_tags, ["inbound"]);
-    assert.equal(surfaceKind(result.batch.records[1]), "assistant");
+    assert.equal(result.batch.records[0].type, "thread_status");
+    const user = result.batch.records.find((record) => record.actor.id === "user");
+    const assistant = result.batch.records.find((record) => surfaceKind(record) === "assistant");
+    assert.equal(user.external_id, "dsh-main:2");
+    assert.deepEqual(user.direction_tags, ["outbound"]);
+    assert.equal(surfaceKind(user), "user");
+    assert.equal(assistant.external_id, "dsh-main:3");
+    assert.deepEqual(assistant.direction_tags, ["inbound"]);
+    assert.equal(result.batch.records[result.batch.records.length - 1].external_id, "dsh-main:5");
+    assert.equal(result.batch.records[result.batch.records.length - 1].type, "thread_status");
   });
 
   it("maps DSH web history like the harness conversation nodes", async () => {
@@ -708,9 +711,9 @@ describe("DshSessionPollConnector", () => {
       run(1, "New", "New reply"),
     ]));
     const result = await connector.poll({ value: "1" });
-    assert.equal(result.batch.records.length, 2);
+    assert.equal(result.batch.records.length, 10);
     assert.equal(result.batch.records[0].external_id, "dsh-main:2");
-    assert.equal(result.next_cursor, "3");
+    assert.equal(result.next_cursor, "11");
   });
 
   it("returns one history page and resumes from the cursor", async () => {
@@ -783,8 +786,8 @@ describe("DshSessionPollConnector", () => {
     });
     assert.deepEqual(report, {
       delivery_id: report.delivery_id,
-      record_count: 2,
-      next_cursor: "1",
+      record_count: 6,
+      next_cursor: "5",
     });
   });
 

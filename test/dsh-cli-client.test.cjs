@@ -58,10 +58,19 @@ describe("DshCliClient", () => {
       started_at: "2026-08-21T00:00:00.000Z",
       finished_at: "2026-08-21T00:00:01.000Z",
     }]);
-    assert.equal(page.events[0].type, "user/message");
+    assert.equal(page.events[0].type, "turn/start");
     assert.equal(page.events[0].seq, 0);
-    assert.equal(page.events[1].type, "assistant/message");
-    assert.equal(page.events[1].seq, 1);
+    assert.equal(page.events[1].type, "step/start");
+    assert.equal(page.events[2].type, "user/message");
+    assert.equal(page.events[2].seq, 2);
+    assert.equal(page.events[2].data.source.rpcId, "run-1");
+    assert.equal(page.events[3].type, "assistant/message");
+    assert.equal(page.events[3].seq, 3);
+    assert.equal(page.events[3].data.turn, 1);
+    assert.equal(page.events[3].data.step, 1);
+    assert.equal(page.events[4].type, "step/end");
+    assert.equal(page.events[5].type, "turn/end");
+    assert.equal(page.events[5].seq, 5);
     assert.equal(page.hasMore, false);
   });
 
@@ -85,7 +94,7 @@ describe("DshCliClient", () => {
       },
     ];
     const page = runsToHistoryPage(runs, { maxMessages: 2 });
-    assert.deepEqual(page.events.map((event) => event.seq), [2, 3]);
+    assert.deepEqual(page.events.map((event) => event.seq), [10, 11]);
     assert.equal(page.hasMore, true);
 
     const older = pageHistoryEvents(runsToHistoryPage(runs).events, {
