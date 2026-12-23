@@ -1,3 +1,6 @@
+import { dirname, join } from "node:path";
+import { bindTurnHistory, bindTurnScanFile } from "./dsh-turn-result";
+import { dshHomePath } from "./dsh-context-patch";
 import { definePlugin } from "@regenic/plugin-host";
 import { DshCliClient, type DshSpawn } from "./dsh-cli-client";
 import { DshCliSessionClient } from "./dsh-cli-session-client";
@@ -137,6 +140,9 @@ export const dshSessionPlugin = definePlugin<DshSessionPluginConfig>({
     const client =
       transport === "web" ? createWebClient(config) : createCliClient(config);
     ctx.effect(() => {
+      bindTurnScanFile(config.run_log
+        ? join(dirname(config.run_log), "turn-scans.json")
+        : join(dshHomePath(config.env ?? process.env), "regenic-turn-scans.json"));
       const live =
         transport === "web" ? dshLiveHubFor(config.installation_id) : undefined;
       const mux =
@@ -163,6 +169,7 @@ export const dshSessionPlugin = definePlugin<DshSessionPluginConfig>({
           session_id: sessionId,
         });
         return [
+          bindTurnHistory(sessionId, (beforeSeq) => client.sessionHistory({ sessionId, maxMessages: 256, beforeSeq })),
           ctx.get("connectors").register(config.installation_id, connector, {
             stream_key: dshStreamKey(sessionId),
             thread_id: `dsh:${sessionId}`,

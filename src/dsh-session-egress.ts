@@ -44,6 +44,7 @@ export class DshSessionEgress implements EgressAdapter {
     const result = await this.client.sessionPrompt({
       sessionId,
       ...prompt,
+      ...(intent.idempotency_key ? { requestId: intent.idempotency_key } : {}),
     });
     return { accepted: result.accepted, rpc_id: result.rpc_id };
   }

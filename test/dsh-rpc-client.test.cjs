@@ -418,6 +418,7 @@ describe("DshWebRpcClient", () => {
 
     assert.equal(calls[0].url, "http://127.0.0.1:3080/api/session/prompt");
     assert.equal(calls[0].body.method, "session/prompt");
+    assert.equal(calls[0].body.payload.args.request.requestId, "rpc-1");
     assert.deepEqual(calls[0].body.payload.args.request, {
       requestId: "rpc-1",
       sessionId: "sess-1",
@@ -427,6 +428,34 @@ describe("DshWebRpcClient", () => {
         { type: "image", mediaType: "image/png", data: "aa", name: "shot.png" },
       ],
     });
+  });
+
+  it("sends a caller requestId and does not mint another", async () => {
+    const calls = [];
+    const client = new DshWebRpcClient({
+      base_url: "http://127.0.0.1:3080",
+      createId: () => "wire-rpc",
+      async fetch(url, init) {
+        calls.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { type: "server-response", rpcId: "wire-rpc", result: { ok: true, value: { accepted: true } } };
+          },
+        };
+      },
+    });
+
+    const receipt = await client.sessionPrompt({
+      sessionId: "sess-1",
+      text: "Continue",
+      requestId: "prompt-kept",
+    });
+
+    assert.equal(receipt.rpc_id, "prompt-kept");
+    assert.equal(calls[0].rpcId, "wire-rpc");
+    assert.equal(calls[0].payload.args.request.requestId, "prompt-kept");
   });
 
   it("reads token totals from session/projections", async () => {

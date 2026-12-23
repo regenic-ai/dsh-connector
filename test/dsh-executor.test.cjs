@@ -47,6 +47,7 @@ describe("dshTaskExecutor", () => {
     assert.equal(dshTaskExecutor.capabilities().prompts, true);
     assert.equal(dshTaskExecutor.capabilities().local_workspace, true);
     assert.equal(dshTaskExecutor.capabilities().wait, true);
+    assert.equal(dshTaskExecutor.capabilities().output_proven, false);
   });
 
   it("loads short history through AGENTS.md and keeps stdin as the current task", async () => {
@@ -535,6 +536,52 @@ describe("dshTaskExecutor", () => {
     } finally {
       unbind();
     }
+  });
+
+  it("closes a verified failed turn without proving an answer", async () => {
+    const { bindTurnHistory } = require("../dist/dsh-turn-result");
+    const events = [
+      { type: "turn/start", seq: 0, time: 1, data: { turn: 1 } },
+      { type: "step/start", seq: 1, time: 1, data: { turn: 1, step: 1 } },
+      { type: "user/message", seq: 2, time: 1, data: { source: { kind: "user", rpcId: "prompt-a" } } },
+      { type: "turn/end", seq: 3, time: 1, data: { turn: 1, reason: { kind: "failed" } } },
+    ];
+    const dispose = bindTurnHistory("session-fail", async () => ({ events, hasMore: false }));
+    try {
+      const run = {
+        id: "run-fail",
+        agent_thread_id: "dsh:session-fail",
+        status: "running",
+        checkpoint: { prompt_request_id: "prompt-a" },
+      };
+      const first = await dshTaskExecutor.status(run, ctx({
+        readTranscript: async () => ({ kind: "system", turn: { state: "ended", ok: false, reason: "failed" } }),
+      }));
+      const second = await dshTaskExecutor.status(run, ctx({
+        readTranscript: async () => ({ kind: "system", turn: { state: "ended", ok: false, reason: "failed" } }),
+      }));
+      for (const handle of [first, second]) {
+        assert.equal(handle.status, "failed");
+        assert.equal(handle.output_proven, undefined);
+        assert.equal(handle.request_closed, true);
+        assert.equal(handle.result.summary, "failed");
+        assert.equal(handle.result.kind, "error");
+        assert.equal(handle.result.reason, "failed");
+      }
+      const sessionOnly = await dshTaskExecutor.status(
+        { id: "run-session", agent_thread_id: "dsh:session-fail", status: "running" },
+        ctx({
+          readTranscript: async () => ({
+            kind: "assistant",
+            text: "provider down",
+            turn: { state: "ended", ok: false, reason: "error" },
+          }),
+        }),
+      );
+      assert.equal(sessionOnly.status, "failed");
+      assert.equal(sessionOnly.request_closed, undefined);
+      assert.equal(sessionOnly.output_proven, undefined);
+    } finally { dispose(); }
   });
 
   it("drops a run when the session total goes backwards", async () => {

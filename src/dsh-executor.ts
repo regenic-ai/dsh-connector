@@ -1,3 +1,4 @@
+import { readTurnClose, type TurnClose } from "./dsh-turn-result";
 import {
   handleFromWait,
   parseConversationThread,
@@ -86,6 +87,8 @@ export const dshTaskExecutor: TaskExecutor = {
       continue: true,
       local_workspace: true,
       wait: true,
+      // Require proof on each observation, never trust a session-level exit.
+      output_proven: false,
     };
   },
 
@@ -244,12 +247,62 @@ export const dshTaskExecutor: TaskExecutor = {
         : prompts.length ? observed : { ...observed, prompts: undefined }
       : { ...observed, prompts };
     restoreDshUsageBaseline(thread.target, run.id, run.checkpoint);
+    const request = run.checkpoint?.prompt_request_id;
+    if (typeof request === "string" && request && handle.status !== "waiting_human") {
+      const close = await readTurnClose(thread.target, request).catch((error: unknown) => {
+        if (error && typeof error === "object" && (error as { code?: unknown }).code === "scan_store") throw error;
+        return undefined;
+      });
+      if (close?.status === "completed" && "summary" in close && !("truncated" in close) && close.summary !== "QUIET") {
+        return withRunUsage({
+          external_run_id: sysoutId, agent_thread_id: sysoutId, status: "completed",
+          output_proven: true, result: { summary: close.summary, kind: "message" }, prompts: [],
+          transcript: { kind: "assistant", text: close.summary },
+        }, thread.target, run.id);
+      }
+      if (close) return withRunUsage(closedHandle(sysoutId, close), thread.target, run.id);
+      return handle;
+    }
     if (handle.status === "completed" || handle.status === "failed") {
       return attachUsageCheckpoint(await withRunUsage(handle, thread.target, run.id), thread.target, run);
     }
     return attachUsageCheckpoint(handle, thread.target, run);
   },
 };
+
+/** A verified end that is not a complete answer. Protocol state stays structured. */
+function closedHandle(sysoutId: string, close: TurnClose): ExecutorRunHandle {
+  const result = closeResult(close);
+  return {
+    external_run_id: sysoutId,
+    agent_thread_id: sysoutId,
+    status: close.status,
+    request_closed: true,
+    result,
+    prompts: [],
+    transcript: {
+      kind: result.kind === "truncated" && result.summary ? "assistant" : "system",
+      text: result.summary || undefined,
+      turn: {
+        state: "ended",
+        ok: close.status === "completed",
+        reason: "reason" in close ? close.reason : result.kind,
+      },
+    },
+  } as ExecutorRunHandle;
+}
+
+function closeResult(close: TurnClose): { summary: string; kind: string; reason?: string } {
+  if (close.status === "completed" && "quiet" in close) return { summary: "QUIET", kind: "quiet" };
+  if (close.status === "completed" && "empty" in close) return { summary: "", kind: "empty" };
+  if (close.status === "completed" && "truncated" in close) {
+    return { summary: close.summary ?? "", kind: "truncated", reason: close.reason };
+  }
+  if (close.status === "failed" || close.status === "cancelled") {
+    return { summary: close.reason, kind: "error", reason: close.reason };
+  }
+  return { summary: "summary" in close ? close.summary : "", kind: "message" };
+}
 
 function attachUsageCheckpoint(
   handle: ExecutorRunHandle,

@@ -37,6 +37,8 @@ export type DshSpawn = (input: {
   timeout_ms: number;
 }) => Promise<DshSpawnResult>;
 
+export type DshCliRunStatus = "claimed" | "running" | "completed" | "failed" | "uncertain";
+
 export interface DshCliRun {
   run_id: string;
   seq: number;
@@ -44,6 +46,12 @@ export interface DshCliRun {
   stdout: string;
   started_at: string;
   finished_at: string;
+  /** Caller-supplied prompt identity. Older journals omit this and use run_id. */
+  request_id?: string;
+  /** Native CLI run id, stored separately from the immutable request identity. */
+  native_run_id?: string;
+  /** Absent on older journals, which are treated as completed. */
+  status?: DshCliRunStatus;
 }
 
 export interface DshCliClientOptions {
@@ -124,32 +132,77 @@ export function resolveDshCommand(configured?: string): string {
   return command;
 }
 
+export function runHistoryEvents(run: DshCliRun): Array<Omit<DshHistoryEvent, "seq">> {
+  const started = Date.parse(run.started_at);
+  const finished = Date.parse(run.finished_at);
+  // CLI invocations are exclusive and serial. The journal is the turn boundary.
+  const turn = run.seq + 1;
+  const requestId = run.request_id?.trim() || run.run_id;
+  const step = { turn, step: 1 };
+  const status = run.status ?? "completed";
+  const events: Array<Omit<DshHistoryEvent, "seq">> = [
+    {
+      type: "turn/start",
+      time: Number.isFinite(started) ? started : 0,
+      data: { turn },
+    },
+    {
+      type: "step/start",
+      time: Number.isFinite(started) ? started : 0,
+      data: step,
+    },
+    {
+      type: "user/message",
+      time: Number.isFinite(started) ? started : 0,
+      data: {
+        content: [{ type: "text", text: run.task }],
+        source: { kind: "user", rpcId: requestId },
+      },
+    },
+  ];
+  if (status === "completed" && run.stdout.length > 0) {
+    events.push({
+      type: "assistant/message",
+      time: Number.isFinite(finished) ? finished : 0,
+      data: {
+        ...step,
+        message: { content: [{ type: "text", text: run.stdout }] },
+      },
+    });
+  }
+  if (status === "completed" || status === "failed") {
+    events.push({
+      type: "step/end",
+      time: Number.isFinite(finished) ? finished : 0,
+      data: step,
+    });
+    events.push({
+      type: "turn/end",
+      time: Number.isFinite(finished) ? finished : 0,
+      data: { turn, reason: { kind: status === "failed" ? "failed" : "completed" } },
+    });
+  }
+  return events;
+}
+
+export function historyEventKey(event: Pick<DshHistoryEvent, "type" | "data">): string {
+  const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {};
+  if (event.type === "user/message") {
+    const source = data.source && typeof data.source === "object" ? data.source as Record<string, unknown> : {};
+    return `user:${String(source.rpcId ?? "")}`;
+  }
+  return `${String(data.turn ?? "")}:${event.type}`;
+}
+
 export function runsToHistoryPage(
   runs: DshCliRun[],
   input: { maxMessages?: number; beforeSeq?: number } = {},
 ): DshHistoryPage {
   const events: DshHistoryEvent[] = [];
+  let seq = 0;
   for (const run of runs) {
-    const started = Date.parse(run.started_at);
-    const finished = Date.parse(run.finished_at);
-    events.push({
-      type: "user/message",
-      seq: run.seq * 2,
-      time: Number.isFinite(started) ? started : 0,
-      data: {
-        content: [{ type: "text", text: run.task }],
-        source: { kind: "user" },
-      },
-    });
-    if (run.stdout.length > 0) {
-      events.push({
-        type: "assistant/message",
-        seq: run.seq * 2 + 1,
-        time: Number.isFinite(finished) ? finished : 0,
-        data: {
-          message: { content: [{ type: "text", text: run.stdout }] },
-        },
-      });
+    for (const event of runHistoryEvents(run)) {
+      events.push({ ...event, seq: seq++ });
     }
   }
   return pageHistoryEvents(events, input);
