@@ -56,8 +56,8 @@ export function dshWebStartCommand(port = DSH_WEB_PORT, timeoutSeconds = 2): str
   const url = `http://127.0.0.1:${port}/api/session/list`;
   return [
     `if code=$(curl -s -o /dev/null --noproxy '*' --max-time ${timeoutSeconds} -w '%{http_code}' -X POST -H 'content-type: application/json' --data '${DSH_WEB_PROBE_BODY}' ${url}); then status=0; else status=$?; fi`,
-    `if [ "$code" = 200 ] || [ "$code" = 401 ]; then pid=$(lsof -nP -t -a -iTCP:${port} -sTCP:LISTEN 2>/dev/null || true)`,
-    `if printf '%s' "$pid" | grep -Eq '^[0-9]+$' && ps -ww -p "$pid" -o args= | grep -Eq '^([^ ]*/)?(node(js)? +)?([^ ]*/)?dsh([.][cm]?js)? +web( |$)'; then printf '%s\\n' 'dsh web is already running on 127.0.0.1:${port}'`,
+    `if [ "$code" = 200 ] || [ "$code" = 401 ]; then pid=$(lsof -nP -t -a -iTCP:${port} -sTCP:LISTEN 2>/dev/null | awk 'NF && !seen[$0]++' || true)`,
+    `if printf '%s' "$pid" | grep -Eq '^[0-9]+$' && ps -ww -p "$pid" -o args= | grep -Eq '^([^ ]*/)?(node(js)? +)?(([^ ]*/)?dsh([.][cm]?js)?|([^ ]*/)?(@deepseek-ai/)?dsh/lib/bin\\.js) +web( |$)'; then printf '%s\\n' 'dsh web is already running on 127.0.0.1:${port}'`,
     `else printf '%s\\n' 'Port ${port} is in use. Check the listener and port forwarding before starting local dsh web.' >&2; exit 1; fi`,
     `elif [ "$status" -eq 7 ]; then dsh web --port ${port}`,
     `elif [ "$code" = 000 ]; then printf '%s\\n' 'Could not reach 127.0.0.1:${port}, so dsh web was not started.' >&2; exit 1`,

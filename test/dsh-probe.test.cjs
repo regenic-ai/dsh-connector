@@ -211,6 +211,9 @@ it("requires a local web process before diagnosing a rejected local token", asyn
   assert.equal(isLocalDshCommand("/usr/bin/ssh -L 3080:localhost:3080 host dsh web"), false);
   assert.equal(isLocalDshCommand("/usr/bin/node /opt/bin/dsh web --port 3080"), true);
   assert.equal(isLocalDshCommand("dsh web"), true);
+  assert.equal(isLocalDshCommand("node /tmp/npx/node_modules/.bin/dsh web"), true);
+  assert.equal(isLocalDshCommand("node /opt/homebrew/lib/node_modules/@deepseek-ai/dsh/lib/bin.js web --port 3080"), true);
+  assert.equal(isLocalDshCommand("node /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js web"), true);
   const { DshWebRpcClient } = require("../dist/dsh-rpc-client");
   const client = new DshWebRpcClient({
     base_url: "http://127.0.0.1:4080",
