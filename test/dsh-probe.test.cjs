@@ -127,6 +127,7 @@ describe("DSH catalog probe", () => {
     const probe = await probeDshCatalog({
       env: { REGENIC_DSH_TOKEN: "test-token" },
       now: () => 1,
+      inspectListener: async () => "local",
       async fetch(url, init) {
         fetches.push({ url: String(url), headers: init.headers });
         return new Response("no", { status: 401 });
@@ -188,4 +189,49 @@ describe("DSH catalog probe", () => {
     assert.equal(probe.services["dsh-cli"].found_version, "9.9.9");
     resetDshProbeCache();
   });
+});
+
+it("does not offer a token or send credentials to a known forwarding process", async () => {
+  resetDshProbeCache();
+  let requests = 0;
+  const probe = await probeDshCatalog({
+    env: { REGENIC_DSH_TOKEN: "saved" },
+    inspectListener: async (port) => { assert.equal(port, 3080); return "foreign"; },
+    probeCommand: async () => true,
+    fetch: async () => { requests++; return new Response("", { status: 401 }); },
+  });
+  assert.equal(requests, 0);
+  assert.equal(probe.services["dsh-web"].hint, "probe.wrongTarget");
+  assert.equal(probe.services["dsh-token"].hint, "probe.wrongTarget");
+  resetDshProbeCache();
+});
+
+it("requires a local web process before diagnosing a rejected local token", async () => {
+  const { isLocalDshCommand } = require("../dist/dsh-listener");
+  assert.equal(isLocalDshCommand("/usr/bin/ssh -L 3080:localhost:3080 host dsh web"), false);
+  assert.equal(isLocalDshCommand("/usr/bin/node /opt/bin/dsh web --port 3080"), true);
+  assert.equal(isLocalDshCommand("dsh web"), true);
+  assert.equal(isLocalDshCommand("node /tmp/npx/node_modules/.bin/dsh web"), true);
+  assert.equal(isLocalDshCommand("node /opt/homebrew/lib/node_modules/@deepseek-ai/dsh/lib/bin.js web --port 3080"), true);
+  assert.equal(isLocalDshCommand("node /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js web"), true);
+  const { DshWebRpcClient } = require("../dist/dsh-rpc-client");
+  const client = new DshWebRpcClient({
+    base_url: "http://127.0.0.1:4080",
+    inspectListener: async (port) => { assert.equal(port, 4080); return "unknown"; },
+    fetch: async () => new Response("", { status: 401 }),
+  });
+  await assert.rejects(client.sessionList(), { code: "wrong_target", message: /4080/ });
+});
+
+it("does not accept a forwarded service even when no token is configured", async () => {
+  resetDshProbeCache();
+  let requests = 0;
+  const probe = await probeDshCatalog({
+    env: {},
+    inspectListener: async () => "foreign",
+    probeCommand: async () => true,
+    fetch: async () => { requests++; return new Response("", { status: 200 }); },
+  });
+  assert.equal(requests, 0);
+  assert.equal(probe.services["dsh-web"].hint, "probe.wrongTarget");
 });
