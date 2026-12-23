@@ -1,3 +1,4 @@
+import { inspectListener as inspectPort, localPort, type Listener } from "./dsh-listener";
 import { spawn } from "node:child_process";
 import {
   LOCAL_NETWORK_BLOCKED_HINT,
@@ -44,13 +45,7 @@ const DSH_WEB_PROBE_BODY = JSON.stringify({
   payload: { args: { _request: {} } },
 });
 
-/**
- * Start dsh web only when its port refuses a connection.
- * 200 and 401 mean this connector's session API is already up; 401 is the
- * server waiting for a token. Any other HTTP answer means something else owns
- * the port. Curl skips the shell proxy, and the probe sits inside `if` so the
- * terminal script's `set -e` does not abort it.
- */
+/** HTTP success or an auth challenge alone cannot identify a local listener. */
 export function dshWebStartCommand(port = DSH_WEB_PORT, timeoutSeconds = 2): string {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`invalid dsh web port: ${port}`);
@@ -61,7 +56,9 @@ export function dshWebStartCommand(port = DSH_WEB_PORT, timeoutSeconds = 2): str
   const url = `http://127.0.0.1:${port}/api/session/list`;
   return [
     `if code=$(curl -s -o /dev/null --noproxy '*' --max-time ${timeoutSeconds} -w '%{http_code}' -X POST -H 'content-type: application/json' --data '${DSH_WEB_PROBE_BODY}' ${url}); then status=0; else status=$?; fi`,
-    `if [ "$code" = 200 ] || [ "$code" = 401 ]; then printf '%s\\n' 'dsh web is already running on 127.0.0.1:${port}'`,
+    `if [ "$code" = 200 ] || [ "$code" = 401 ]; then pid=$(lsof -nP -t -a -iTCP:${port} -sTCP:LISTEN 2>/dev/null || true)`,
+    `if printf '%s' "$pid" | grep -Eq '^[0-9]+$' && ps -ww -p "$pid" -o args= | grep -Eq '^([^ ]*/)?(node(js)? +)?([^ ]*/)?dsh([.][cm]?js)? +web( |$)'; then printf '%s\\n' 'dsh web is already running on 127.0.0.1:${port}'`,
+    `else printf '%s\\n' 'Port ${port} is in use. Check the listener and port forwarding before starting local dsh web.' >&2; exit 1; fi`,
     `elif [ "$status" -eq 7 ]; then dsh web --port ${port}`,
     `elif [ "$code" = 000 ]; then printf '%s\\n' 'Could not reach 127.0.0.1:${port}, so dsh web was not started.' >&2; exit 1`,
     `else printf '%s\\n' "127.0.0.1:${port} is in use (HTTP $code). Not starting another dsh web." >&2; exit 1; fi`,
@@ -73,15 +70,17 @@ export const DSH_WEB_START_COMMAND = dshWebStartCommand();
 export interface DshWebProbe {
   hosted: boolean;
   up: boolean;
+  wrong_target?: boolean;
   auth_required?: boolean;
   api_incompatible?: boolean;
   command_present: boolean;
   network_kind?: LocalNetworkKind;
 }
 
-let cache: { at: number; probe: DshWebProbe } | null = null;
+let cache: { target: string; at: number; probe: DshWebProbe } | null = null;
 
 export function dshWebCatalogHint(input: DshWebProbe): CopyRef {
+  if (input.wrong_target) return "probe.wrongTarget";
   if (input.api_incompatible) {
     return input.hosted
       ? "probe.clusterIncompatible"
@@ -124,6 +123,7 @@ export async function probeDshCatalog(options: {
   fetch?: typeof fetch;
   probeCommand?: (command: string) => Promise<boolean>;
   probeVersion?: () => Promise<string | undefined>;
+  inspectListener?: (port: number) => Promise<Listener>;
   now?: () => number;
   connect?: TcpConnect;
 } = {}): Promise<ConnectorCatalogProbe> {
@@ -143,7 +143,9 @@ export async function probeDshCatalog(options: {
         : {}),
     },
   };
-  services["dsh-token"] = probe.auth_required
+  services["dsh-token"] = probe.wrong_target
+    ? { ready: false, hint: "probe.wrongTarget" }
+    : probe.auth_required
     ? {
         ready: false,
         hint: probe.hosted ? "probe.clusterUnauthorized" : "probe.webUnauthorized",
@@ -157,16 +159,18 @@ export async function probeDshWeb(options: {
   fetch?: typeof fetch;
   probeCommand?: (command: string) => Promise<boolean>;
   probeVersion?: () => Promise<string | undefined>;
+  inspectListener?: (port: number) => Promise<Listener>;
   now?: () => number;
   connect?: TcpConnect;
 } = {}): Promise<DshWebProbe> {
   const now = options.now?.() ?? Date.now();
   const ttl = cache?.probe.up ? PROBE_TTL_MS : PROBE_FAIL_TTL_MS;
-  if (cache && now - cache.at < ttl) {
+  const target = dshProbeUrl(options.env ?? process.env);
+  if (cache && cache.target === target && now - cache.at < ttl) {
     return cache.probe;
   }
   const probe = await runDshWebProbe(options);
-  cache = { at: now, probe };
+  cache = { target, at: now, probe };
   return probe;
 }
 
@@ -240,6 +244,7 @@ function webService(
 }
 
 function webPhase(probe: DshWebProbe): LocalServicePhase | undefined {
+  if (probe.wrong_target) return undefined;
   if (probe.api_incompatible) return "outdated";
   if (probe.auth_required) return "signed_out";
   if (probe.up) return "ready";
@@ -281,13 +286,14 @@ async function runDshWebProbe(options: {
   fetch?: typeof fetch;
   probeCommand?: (command: string) => Promise<boolean>;
   probeVersion?: () => Promise<string | undefined>;
+  inspectListener?: (port: number) => Promise<Listener>;
   connect?: TcpConnect;
 }): Promise<DshWebProbe> {
   const env = options.env ?? process.env;
   const hosted = Boolean(env.REGENIC_DSH_BASE_URL?.trim());
   const baseUrl = dshProbeUrl(env);
-  const reached = await probeLocalService(baseUrl, options.fetch ?? fetch, env);
-  const networkKind = reached.up || reached.api_incompatible
+  const reached = await probeLocalService(baseUrl, options.fetch ?? fetch, env, options.inspectListener);
+  const networkKind = reached.up || reached.wrong_target || reached.api_incompatible
     ? "ok"
     : (
         await watchLocalFetchFailure({
@@ -304,6 +310,7 @@ async function runDshWebProbe(options: {
   return {
     hosted,
     up: reached.up,
+    ...(reached.wrong_target ? { wrong_target: true } : {}),
     auth_required: reached.auth_required,
     command_present: commandPresent,
     api_incompatible: reached.api_incompatible,
@@ -344,23 +351,33 @@ async function probeLocalService(
   baseUrl: string,
   fetchImpl: typeof fetch,
   env: NodeJS.ProcessEnv,
+  inspectListener?: (port: number) => Promise<Listener>,
 ): Promise<{
   up: boolean;
+  wrong_target?: boolean;
   auth_required?: boolean;
   api_incompatible?: boolean;
   error?: unknown;
 }> {
   try {
     const token = env.REGENIC_DSH_TOKEN?.trim();
+    const port = localPort(baseUrl);
+    if (!token && port && await (inspectListener ?? inspectPort)(port) === "foreign") {
+      return { up: false, wrong_target: true };
+    }
     const fetch = probeFetch(fetchImpl);
     await new DshWebRpcClient({
       base_url: baseUrl,
+      inspectListener,
       access_token: token,
       fetch,
       createId: () => "catalog-probe",
     }).sessionList();
     return { up: true };
   } catch (error) {
+    if (error instanceof DshApiError && error.code === "wrong_target") {
+      return { up: false, wrong_target: true };
+    }
     if (error instanceof DshApiError && error.code === "unauthorized") {
       return { up: true, auth_required: true };
     }

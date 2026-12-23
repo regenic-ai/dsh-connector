@@ -330,6 +330,7 @@ describe("DshWebRpcClient", () => {
   it("explains how to resolve an unauthorized DSH web response", async () => {
     const client = new DshWebRpcClient({
       base_url: "http://127.0.0.1:3080",
+      inspectListener: async () => "local",
       async fetch() {
         return {
           ok: false,
@@ -356,6 +357,7 @@ describe("DshWebRpcClient", () => {
     const client = new DshWebRpcClient({
       base_url: "http://127.0.0.1:3080",
       access_token: "do-not-include-in-errors",
+      inspectListener: async () => "local",
       async fetch() {
         return {
           ok: false,

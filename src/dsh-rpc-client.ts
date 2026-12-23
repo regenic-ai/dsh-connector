@@ -1,3 +1,4 @@
+import { inspectListener, localPort, type Listener } from "./dsh-listener";
 import { randomUUID } from "node:crypto";
 import { runUsage, type RunUsage } from "@regenic/connector-contract";
 import { DshApiError, type DshHistoryEvent, type DshHistoryPage } from "./dsh-cli-client";
@@ -30,6 +31,7 @@ export type DshFetch = (
 
 export interface DshWebRpcClientOptions {
   base_url: string;
+  inspectListener?: (port: number) => Promise<Listener>;
   access_token?: string;
   fetch?: DshFetch;
   createId?: () => string;
@@ -198,7 +200,7 @@ export class DshWebRpcClient {
       }),
     });
     if (!response.ok) {
-      throw httpStatusError(response.status, this.options.access_token);
+      throw await this.statusError(response.status, this.options.access_token);
     }
     return parseRespondReceipt(await response.json());
   }
@@ -244,7 +246,7 @@ export class DshWebRpcClient {
       }),
     });
     if (!response.ok) {
-      throw httpStatusError(response.status, this.options.access_token);
+      throw await this.statusError(response.status, this.options.access_token);
     }
     return parseServerResponse(await response.json(), rpcId);
   }
@@ -282,7 +284,7 @@ export class DshWebRpcClient {
         return await this.streamFirstOnce(endpoint, args);
       } catch (retryError) {
         throw isUpgradeUnauthorized(retryError)
-          ? httpStatusError(401, this.options.access_token)
+          ? await this.statusError(401, this.options.access_token)
           : this.unavailable(retryError);
       }
     }
@@ -437,10 +439,29 @@ export class DshWebRpcClient {
     return `${this.baseUrl}\n${this.options.access_token?.trim() ?? ""}`;
   }
 
+  private wrongTarget(port: number): DshApiError {
+    return new DshApiError(
+      `Port ${port} is in use. Cannot confirm local dsh web. Check port forwarding and the listener before changing credentials.`,
+      "wrong_target",
+    );
+  }
+
+  private async statusError(status: number, token?: string): Promise<DshApiError> {
+    const port = localPort(this.baseUrl);
+    if (status === 401 && port && await (this.options.inspectListener ?? inspectListener)(port) !== "local") {
+      return this.wrongTarget(port);
+    }
+    return httpStatusError(status, token);
+  }
+
   private async openConnection(): Promise<DshMuxConnection> {
     const token = this.options.access_token?.trim();
     if (!token) {
-      throw httpStatusError(401);
+      throw await this.statusError(401);
+    }
+    const port = localPort(this.baseUrl);
+    if (port && await (this.options.inspectListener ?? inspectListener)(port) === "foreign") {
+      throw this.wrongTarget(port);
     }
     const url = new URL(this.url("connect"));
     url.searchParams.set("token", token);
@@ -452,7 +473,7 @@ export class DshWebRpcClient {
       signal: AbortSignal.timeout(5_000),
     });
     if (response.status !== 302) {
-      throw httpStatusError(response.status, token);
+      throw await this.statusError(response.status, token);
     }
     const location = response.headers?.get("location");
     const setCookie = response.headers?.get("set-cookie");

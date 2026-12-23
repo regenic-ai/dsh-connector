@@ -78,7 +78,7 @@ function runStart(port, bin, timeoutSeconds = 1) {
 }
 
 describe("dsh web start command", () => {
-  it("is one shell line and treats 200 or 401 as dsh", () => {
+  it("checks listener ownership on 200 and 401", () => {
     assert.equal(DSH_WEB_START_COMMAND.includes("\n"), false);
     assert.match(DSH_WEB_START_COMMAND, /--noproxy '\*'/);
     assert.match(DSH_WEB_START_COMMAND, /dsh web --port 3080/);
@@ -86,7 +86,7 @@ describe("dsh web start command", () => {
     assert.match(DSH_WEB_START_COMMAND, /"\$code" = 401/);
   });
 
-  it("leaves a DSH session API running, including while it asks for a token", async () => {
+  it("rejects foreign 200 and 401 listeners without launching a second server", async () => {
     for (const status of [200, 401]) {
       const server = await listen((res) => {
         res.writeHead(status);
@@ -95,8 +95,8 @@ describe("dsh web start command", () => {
       const dsh = fakeDsh();
       try {
         const result = await runStart(server.port, dsh.bin);
-        assert.equal(result.code, 0, result.stderr);
-        assert.match(result.stdout, new RegExp(`dsh web is already running on 127\\.0\\.0\\.1:${server.port}`));
+        assert.equal(result.code, 1);
+        assert.match(result.stderr, /port forwarding/);
         assert.equal(dsh.called(), "");
         assert.equal(server.requests[0].method, "POST");
         assert.equal(server.requests[0].url, "/api/session/list");
