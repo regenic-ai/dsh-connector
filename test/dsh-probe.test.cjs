@@ -201,8 +201,14 @@ it("does not offer a token or send credentials to a known forwarding process", a
     fetch: async () => { requests++; return new Response("", { status: 401 }); },
   });
   assert.equal(requests, 0);
-  assert.equal(probe.services["dsh-web"].hint, "probe.wrongTarget");
-  assert.equal(probe.services["dsh-token"].hint, "probe.wrongTarget");
+  assert.deepEqual(probe.services["dsh-web"].hint, {
+    key: "probe.wrongTarget",
+    params: { port: "3080" },
+  });
+  assert.deepEqual(probe.services["dsh-token"].hint, {
+    key: "probe.wrongTarget",
+    params: { port: "3080" },
+  });
   resetDshProbeCache();
 });
 
@@ -233,5 +239,42 @@ it("does not accept a forwarded service even when no token is configured", async
     fetch: async () => { requests++; return new Response("", { status: 200 }); },
   });
   assert.equal(requests, 0);
-  assert.equal(probe.services["dsh-web"].hint, "probe.wrongTarget");
+  assert.deepEqual(probe.services["dsh-web"].hint, {
+    key: "probe.wrongTarget",
+    params: { port: "3080" },
+  });
+});
+
+it("probes the installation base_url instead of the default 3080 port", async () => {
+  resetDshProbeCache();
+  const ports = [];
+  const fetches = [];
+  const catalog = await probeDshCatalog({
+    env: {},
+    installations: [{
+      id: "dsh-custom",
+      org_id: "org",
+      connector_type: "dsh-session",
+      status: "enabled",
+      config: { transport: "web", base_url: "http://127.0.0.1:4080" },
+      created_at: "2026-12-23T00:00:00.000Z",
+      updated_at: "2026-12-23T00:00:00.000Z",
+    }],
+    inspectListener: async (port) => {
+      ports.push(port);
+      return "foreign";
+    },
+    probeCommand: async () => true,
+    fetch: async (url) => {
+      fetches.push(String(url));
+      return new Response("", { status: 401 });
+    },
+  });
+  assert.deepEqual(ports, [4080]);
+  assert.deepEqual(fetches, []);
+  assert.deepEqual(catalog.services["dsh-web"].hint, {
+    key: "probe.wrongTarget",
+    params: { port: "4080" },
+  });
+  resetDshProbeCache();
 });

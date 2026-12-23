@@ -54,7 +54,8 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.webMissing":
       "dsh must work in your terminal first. Then start dsh web --port 3080.",
     "probe.webDown": "Start dsh web --port 3080 first.",
-    "probe.wrongTarget": "Cannot confirm local dsh web on port 3080. Check port forwarding before changing credentials.",
+    "probe.wrongTarget": "Cannot confirm local dsh web on port {port}. Check port forwarding before changing credentials.",
+    "probe.webDownPort": "Start dsh web --port {port} first.",
     "probe.webUnauthorized":
       "dsh web is reachable and requires a token. Enter the token value in the DSH web token field below; do not paste the full browser URL.",
     "probe.webIncompatible":
@@ -129,7 +130,8 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.webMissing":
       "先让终端里的 dsh 能用。然后运行 dsh web --port 3080。",
     "probe.webDown": "先启动 dsh web --port 3080。",
-    "probe.wrongTarget": "无法确认 3080 端口由本机 dsh web 监听。请先检查端口转发，暂勿更换令牌。",
+    "probe.wrongTarget": "无法确认 {port} 端口由本机 dsh web 监听。请先检查端口转发，暂勿更换令牌。",
+    "probe.webDownPort": "先启动 dsh web --port {port}。",
     "probe.webUnauthorized":
       "dsh web 可访问，但要求 token。请在下方的 DSH Web token 栏填写 token 值，不要粘贴完整浏览器 URL。",
     "probe.webIncompatible":
