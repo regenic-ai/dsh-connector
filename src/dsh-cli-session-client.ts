@@ -142,45 +142,55 @@ export class DshCliSessionClient {
       (max, run) => Math.max(max, run.seq),
       -1,
     ) + 1;
+    const identity = requestId ?? `cli-${nextSeq}`;
     const claimed: DshCliRun = {
-      run_id: requestId ?? `cli-${nextSeq}`,
+      run_id: identity,
       seq: nextSeq,
       task: text,
       stdout: "",
       started_at: new Date().toISOString(),
       finished_at: new Date().toISOString(),
       status: "claimed",
-      ...(requestId ? { request_id: requestId } : {}),
+      request_id: identity,
     };
     await this.runLog.append(claimed);
     await this.publishHistory();
-    return this.execute(claimed, requestId);
+    return this.execute(claimed, identity);
   }
 
   private async execute(
     claimed: DshCliRun,
     requestId?: string,
   ): Promise<{ accepted: true; rpc_id: string }> {
-    await this.runLog.append({ ...claimed, status: "running" });
+    const identity = requestId ?? claimed.request_id ?? claimed.run_id;
+    await this.runLog.append({ ...claimed, run_id: identity, request_id: identity, status: "running" });
+    let run: DshCliRun;
     try {
-      const run = await this.client!.run(claimed.task, claimed.seq);
-      await this.runLog.append({
-        ...run,
-        seq: claimed.seq,
-        request_id: requestId ?? claimed.request_id,
-        status: "completed",
-      });
-      await this.publishHistory();
-      return { accepted: true, rpc_id: requestId ?? run.run_id };
+      run = await this.client!.run(claimed.task, claimed.seq);
     } catch (error) {
       await this.runLog.append({
         ...claimed,
+        run_id: identity,
+        request_id: identity,
         status: "failed",
         finished_at: new Date().toISOString(),
       });
-      await this.publishHistory();
+      await this.publishHistory().catch(() => undefined);
       throw error;
     }
+    await this.runLog.append({
+      ...claimed,
+      stdout: run.stdout,
+      started_at: run.started_at,
+      finished_at: run.finished_at,
+      run_id: identity,
+      request_id: identity,
+      native_run_id: run.run_id,
+      status: "completed",
+    });
+    // Delivery can be retried from history. A completed CLI result stays completed.
+    await this.publishHistory().catch(() => undefined);
+    return { accepted: true, rpc_id: identity };
   }
 }
 

@@ -237,4 +237,56 @@ describe("DshCliSessionClient", () => {
     assert.equal(history.events.find((event) => event.type === "assistant/message" && event.data.turn === 2).seq,
       again.events.find((event) => event.type === "assistant/message" && event.data.turn === 2).seq);
   });
+
+  it("keeps a completed CLI answer when history publish fails", async () => {
+    const log = new MemoryDshRunLog();
+    const original = log.appendEvents.bind(log);
+    let failPublish = false;
+    log.appendEvents = async (events) => {
+      if (failPublish && events.some((event) => event.type === "assistant/message")) {
+        failPublish = false;
+        throw new Error("event log unavailable");
+      }
+      return original(events);
+    };
+    const client = new DshCliSessionClient(log, delayedRun([], 0));
+    failPublish = true;
+    const receipt = await client.sessionPrompt({ text: "Follow up", requestId: "prompt-kept" });
+    assert.deepEqual(receipt, { accepted: true, rpc_id: "prompt-kept" });
+    const stored = (await log.list())[0];
+    assert.equal(stored.status, "completed");
+    assert.equal(stored.stdout, "Follow up answer");
+
+    const history = await client.sessionHistory();
+    assert.equal(history.events.some((event) => event.type === "assistant/message"), true);
+    assert.equal((await log.list())[0].status, "completed");
+  });
+
+  it("keeps one user message when the caller omits a request id", async () => {
+    const log = new MemoryDshRunLog();
+    const client = new DshCliSessionClient(log, {
+      async run(task, seq) {
+        return {
+          run_id: `native${seq}`,
+          seq,
+          task,
+          stdout: "CLI answer",
+          started_at: "2026-08-21T00:00:00.000Z",
+          finished_at: "2026-08-21T00:00:01.000Z",
+        };
+      },
+    });
+
+    const receipt = await client.sessionPrompt({ text: "Follow up" });
+    assert.equal(receipt.rpc_id, "cli-0");
+    const stored = (await log.list())[0];
+    assert.equal(stored.request_id, "cli-0");
+    assert.equal(stored.run_id, "cli-0");
+    assert.equal(stored.native_run_id, "native0");
+
+    const history = await client.sessionHistory();
+    const users = history.events.filter((event) => event.type === "user/message");
+    assert.equal(users.length, 1);
+    assert.equal(users[0].data.source.rpcId, "cli-0");
+  });
 });

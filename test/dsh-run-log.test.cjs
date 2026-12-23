@@ -80,4 +80,23 @@ describe("FileDshRunLog", () => {
     await pending;
     assert.equal(entered, true);
   });
+
+  it("reclaims a dead lock without letting two owners enter", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dsh-run-log-"));
+    roots.push(root);
+    const path = join(root, "runs.jsonl");
+    await writeFile(`${path}.lock`, "999999:dead", "utf8");
+    const first = new FileDshRunLog(path);
+    const second = new FileDshRunLog(path);
+    let holders = 0;
+    let maxHolders = 0;
+    const enter = async () => {
+      holders += 1;
+      maxHolders = Math.max(maxHolders, holders);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      holders -= 1;
+    };
+    await Promise.all([first.exclusive(enter), second.exclusive(enter)]);
+    assert.equal(maxHolders, 1);
+  });
 });

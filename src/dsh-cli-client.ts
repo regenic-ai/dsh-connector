@@ -48,6 +48,8 @@ export interface DshCliRun {
   finished_at: string;
   /** Caller-supplied prompt identity. Older journals omit this and use run_id. */
   request_id?: string;
+  /** Native CLI run id, stored separately from the immutable request identity. */
+  native_run_id?: string;
   /** Absent on older journals, which are treated as completed. */
   status?: DshCliRunStatus;
 }

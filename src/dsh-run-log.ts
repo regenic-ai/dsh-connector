@@ -1,4 +1,4 @@
-import { link, open, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { link, open, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DshCliRun, DshHistoryEvent } from "./dsh-cli-client";
@@ -122,10 +122,7 @@ async function withFileLock<T>(lockPath: string, work: () => Promise<T>): Promis
       }
     } catch (error) {
       if (!isExist(error)) throw error;
-      if (await staleLock(lockPath)) {
-        await unlink(lockPath).catch(() => undefined);
-        continue;
-      }
+      await reclaimStaleLock(lockPath);
       await delay(10);
     } finally {
       await unlink(tmp).catch(() => undefined);
@@ -143,17 +140,44 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
   }
 }
 
-async function staleLock(lockPath: string): Promise<boolean> {
+async function reclaimStaleLock(lockPath: string): Promise<void> {
+  let token: string;
   try {
-    const text = (await readFile(lockPath, "utf8")).trim();
-    // An empty or partial lock is still being initialized. Do not steal it.
-    if (!text) return false;
-    const pid = Number(text.split(":")[0]);
-    if (!Number.isInteger(pid) || pid <= 0) return false;
+    token = (await readFile(lockPath, "utf8")).trim();
+  } catch (error) {
+    if (isNotFound(error)) return;
+    throw error;
+  }
+  // An empty or partial lock is still being initialized. Do not steal it.
+  if (!token || !deadOwner(token)) return;
+  const dest = `${lockPath}.reclaim.${randomUUID()}`;
+  try {
+    await rename(lockPath, dest);
+  } catch (error) {
+    if (isNotFound(error) || isExist(error)) return;
+    throw error;
+  }
+  const moved = (await readFile(dest, "utf8").catch(() => "")).trim();
+  if (moved === token) {
+    await unlink(dest).catch(() => undefined);
+    return;
+  }
+  try {
+    await link(dest, lockPath);
+  } catch {
+    // Another owner already holds the lock path.
+  }
+  await unlink(dest).catch(() => undefined);
+}
+
+function deadOwner(token: string): boolean {
+  const pid = Number(token.split(":")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
     process.kill(pid, 0);
     return false;
   } catch (error) {
-    return isNotFound(error) || (isObject(error) && error.code === "ESRCH");
+    return isObject(error) && error.code === "ESRCH";
   }
 }
 
