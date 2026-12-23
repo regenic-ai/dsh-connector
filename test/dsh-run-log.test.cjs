@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdtemp, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { afterEach, describe, it } = require("node:test");
@@ -62,5 +62,22 @@ describe("FileDshRunLog", () => {
     assert.equal(listed.length, 1);
     assert.equal(listed[0].status, "completed");
     assert.equal(listed[0].stdout, "Hi");
+  });
+
+  it("does not treat an uninitialized lock file as stale", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dsh-run-log-"));
+    roots.push(root);
+    const path = join(root, "runs.jsonl");
+    const log = new FileDshRunLog(path);
+    await writeFile(`${path}.lock`, "", "utf8");
+    let entered = false;
+    const pending = log.exclusive(async () => {
+      entered = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(entered, false);
+    await rm(`${path}.lock`);
+    await pending;
+    assert.equal(entered, true);
   });
 });

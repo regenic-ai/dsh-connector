@@ -206,4 +206,35 @@ describe("DshCliSessionClient", () => {
     assert.deepEqual(calls, [{ task: "Follow up", seq: 0 }]);
     assert.equal((await log.list())[0].status, "completed");
   });
+
+  it("keeps published history seqs when a claimed request finishes later", async () => {
+    const log = new MemoryDshRunLog();
+    await log.append({
+      run_id: "prompt-a",
+      seq: 0,
+      task: "Request A",
+      stdout: "",
+      started_at: "2026-08-21T00:00:00.000Z",
+      finished_at: "2026-08-21T00:00:00.000Z",
+      request_id: "prompt-a",
+      status: "claimed",
+    });
+    const calls = [];
+    const client = new DshCliSessionClient(log, delayedRun(calls, 0));
+    const opened = await client.sessionHistory();
+    const openedUser = opened.events.find((event) => event.data?.source?.rpcId === "prompt-a");
+    assert.equal(openedUser.seq, 2);
+    assert.equal(opened.events.some((event) => event.type === "turn/end"), false);
+
+    await client.sessionPrompt({ text: "Request B", requestId: "prompt-b" });
+    assert.deepEqual(calls.map((call) => call.task), ["Request A", "Request B"]);
+
+    const history = await client.sessionHistory();
+    const firstB = history.events.find((event) => event.data?.source?.rpcId === "prompt-b");
+    const again = await client.sessionHistory();
+    const secondB = again.events.find((event) => event.data?.source?.rpcId === "prompt-b");
+    assert.equal(firstB.seq, secondB.seq);
+    assert.equal(history.events.find((event) => event.type === "assistant/message" && event.data.turn === 2).seq,
+      again.events.find((event) => event.type === "assistant/message" && event.data.turn === 2).seq);
+  });
 });

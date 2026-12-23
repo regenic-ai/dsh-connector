@@ -1,4 +1,12 @@
-import { DshApiError, type DshCliClient, type DshCliRun, type DshHistoryPage, runsToHistoryPage } from "./dsh-cli-client";
+import {
+  DshApiError,
+  historyEventKey,
+  pageHistoryEvents,
+  runHistoryEvents,
+  type DshCliClient,
+  type DshCliRun,
+  type DshHistoryPage,
+} from "./dsh-cli-client";
 import type { DshRunLog } from "./dsh-run-log";
 
 export class DshCliSessionClient {
@@ -14,7 +22,10 @@ export class DshCliSessionClient {
     maxMessages?: number;
     beforeSeq?: number;
   } = {}): Promise<DshHistoryPage> {
-    return runsToHistoryPage(await this.runLog.list(), input);
+    return this.runLog.exclusive(async () => {
+      await this.publishHistory();
+      return pageHistoryEvents(await this.runLog.listEvents(), input);
+    });
   }
 
   async sessionPrompt(input: {
@@ -48,7 +59,10 @@ export class DshCliSessionClient {
         }
         return pending.promise;
       }
-      const promise = this.runLog.exclusive(() => this.replayOrSubmit(requestId, text));
+      const promise = this.runLog.exclusive(async () => {
+        await this.settleOpenRuns(requestId);
+        return this.replayOrSubmit(requestId, text);
+      });
       this.inflight.set(requestId, { text, promise });
       try {
         return await promise;
@@ -56,7 +70,39 @@ export class DshCliSessionClient {
         this.inflight.delete(requestId);
       }
     }
-    return this.runLog.exclusive(() => this.submit(text));
+    return this.runLog.exclusive(async () => {
+      await this.settleOpenRuns();
+      return this.submit(text);
+    });
+  }
+
+  private async settleOpenRuns(exceptRequestId?: string): Promise<void> {
+    for (const run of await this.runLog.list()) {
+      const status = run.status ?? "completed";
+      const requestId = run.request_id ?? run.run_id;
+      if (status === "claimed" && requestId !== exceptRequestId) {
+        await this.execute(run, run.request_id);
+      } else if (status === "running") {
+        await this.runLog.append({ ...run, status: "uncertain" });
+      }
+    }
+    await this.publishHistory();
+  }
+
+  private async publishHistory(): Promise<void> {
+    const published = await this.runLog.listEvents();
+    const seen = new Set(published.map((event) => historyEventKey(event)));
+    let nextSeq = published.reduce((max, event) => Math.max(max, event.seq), -1) + 1;
+    const pending = [];
+    for (const run of await this.runLog.list()) {
+      for (const event of runHistoryEvents(run)) {
+        const key = historyEventKey(event);
+        if (seen.has(key)) continue;
+        pending.push({ ...event, seq: nextSeq++ });
+        seen.add(key);
+      }
+    }
+    if (pending.length > 0) await this.runLog.appendEvents(pending);
   }
 
   private async replayOrSubmit(
@@ -107,6 +153,7 @@ export class DshCliSessionClient {
       ...(requestId ? { request_id: requestId } : {}),
     };
     await this.runLog.append(claimed);
+    await this.publishHistory();
     return this.execute(claimed, requestId);
   }
 
@@ -123,6 +170,7 @@ export class DshCliSessionClient {
         request_id: requestId ?? claimed.request_id,
         status: "completed",
       });
+      await this.publishHistory();
       return { accepted: true, rpc_id: requestId ?? run.run_id };
     } catch (error) {
       await this.runLog.append({
@@ -130,6 +178,7 @@ export class DshCliSessionClient {
         status: "failed",
         finished_at: new Date().toISOString(),
       });
+      await this.publishHistory();
       throw error;
     }
   }
