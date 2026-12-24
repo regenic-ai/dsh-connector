@@ -39,8 +39,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Follow-ups continue the same DSH session, and expired questions are no longer treated as answered.",
-      "zh": "追问会接着原来的 DSH 会话，过期问题不再当成已回答。"
+      "en": "Keeps DSH request identity, verifies turns, and can cancel or schedule work on the bound session.",
+      "zh": "保留 DSH 请求身份并核验回合，也可以在绑定会话上取消或安排工作。"
     },
     "purpose": "tools",
     "connectionMode": "any",
