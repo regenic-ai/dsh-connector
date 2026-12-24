@@ -67,9 +67,18 @@ export function dropDshSessionCancel(installationId: string): void {
   }
 }
 
-export async function cancelBoundDshSession(sessionId: string): Promise<void> {
+export async function cancelBoundDshSession(
+  sessionId: string,
+  installationId?: string,
+): Promise<void> {
   const owners = [...(sessionInstallations.get(sessionId) ?? [])]
     .filter((installationId) => installationCancels.has(installationId));
+  if (installationId) {
+    const cancel = installationCancels.get(installationId);
+    if (!cancel) throw new Error("DSH cancel is not bound to this live installation");
+    await cancel(sessionId);
+    return;
+  }
   if (owners.length === 0) {
     throw new Error("DSH cancel is not bound to a live installation");
   }

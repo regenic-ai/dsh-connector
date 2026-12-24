@@ -255,7 +255,7 @@ export const dshTaskExecutor: TaskExecutor = {
       throw new Error("DSH executor cannot cancel a run without a session");
     }
     const thread = parseConversationThread(sysoutId);
-    await cancelBoundDshSession(thread.target);
+    await cancelBoundDshSession(thread.target, ctx.installation_id);
     return {
       external_run_id: sysoutId,
       agent_thread_id: sysoutId,

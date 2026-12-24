@@ -24,7 +24,7 @@ function ctx(overrides = {}) {
 }
 
 describe("dshTaskExecutor", () => {
-  it("cancels each session through its own live installation", async () => {
+  it("cancels a shared session through the executor's pinned installation", async () => {
     const calls = [];
     const fetch = async (url, init) => {
       const request = init?.body ? JSON.parse(init.body) : await url.clone().json();
@@ -46,20 +46,34 @@ describe("dshTaskExecutor", () => {
     };
     const host = { secrets: { read: async () => undefined } };
     try {
-      bindDshSessionCancel({ id: "install-a", config: { base_url: "http://127.0.0.1:3101", session_id: "session-a" } }, host, {}, fetch);
-      bindDshSessionCancel({ id: "install-b", config: { base_url: "http://127.0.0.1:3102", session_id: "session-b" } }, host, {}, fetch);
-      await cancelBoundDshSession("session-a");
-      await cancelBoundDshSession("session-b");
+      bindDshSessionCancel({ id: "install-a", config: { base_url: "http://127.0.0.1:3101", session_id: "shared" } }, host, {}, fetch);
+      bindDshSessionCancel({ id: "install-b", config: { base_url: "http://127.0.0.1:3102", session_id: "shared" } }, host, {}, fetch);
+      bindDshSessionCancel({ id: "install-c", config: { base_url: "http://127.0.0.1:3103" } }, host, {}, fetch);
+      await assert.rejects(() => cancelBoundDshSession("shared"), /ambiguous/);
+      await dshTaskExecutor.cancel(
+        { id: "run-a", status: "running", agent_thread_id: "dsh:shared" },
+        ctx({ installation_id: "install-a" }),
+      );
+      await dshTaskExecutor.cancel(
+        { id: "run-b", status: "running", agent_thread_id: "dsh:shared" },
+        ctx({ installation_id: "install-b" }),
+      );
+      await dshTaskExecutor.cancel(
+        { id: "run-c", status: "running", agent_thread_id: "dsh:restored" },
+        ctx({ installation_id: "install-c" }),
+      );
       dropDshSessionCancel("install-a");
-      await cancelBoundDshSession("session-b");
+      await cancelBoundDshSession("shared");
       assert.deepEqual(calls.map((call) => [call.url, call.sessionId]), [
-        ["http://127.0.0.1:3101/api/session/cancel", "session-a"],
-        ["http://127.0.0.1:3102/api/session/cancel", "session-b"],
-        ["http://127.0.0.1:3102/api/session/cancel", "session-b"],
+        ["http://127.0.0.1:3101/api/session/cancel", "shared"],
+        ["http://127.0.0.1:3102/api/session/cancel", "shared"],
+        ["http://127.0.0.1:3103/api/session/cancel", "restored"],
+        ["http://127.0.0.1:3102/api/session/cancel", "shared"],
       ]);
     } finally {
       dropDshSessionCancel("install-a");
       dropDshSessionCancel("install-b");
+      dropDshSessionCancel("install-c");
     }
   });
 
