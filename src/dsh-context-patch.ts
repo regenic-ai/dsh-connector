@@ -163,22 +163,24 @@ export function dshScheduleInstruction(input: {
   timezone?: string;
 }): string {
   if (!input.tools.schedule) {
-    return "Regenic scheduling tools are unavailable. Do not claim that a schedule was created.";
+    return "Regenic scheduling tools are unavailable. Do not claim that a schedule was created, and do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
   }
   const zone = input.timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const forbid = "Do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
   if (input.occurrence) {
     return [
       "This is a scheduled occurrence. Perform the saved instruction once.",
       "Do not create, update, pause or resume schedules.",
+      forbid,
       `Available tools: ${input.tools.names.join(", ")}.`,
       input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
     ].filter(Boolean).join(" ");
   }
   return [
-    "Use Regenic tools for recurring work.",
+    "Use only the regenic-context tools for recurring work.",
+    forbid,
     "Ask for a missing time or an ambiguous target.",
     "Report only the state in the Core receipt.",
-    "Never substitute a local DSH timer.",
     `Current time zone: ${zone}.`,
     `Available tools: ${input.tools.names.join(", ")}.`,
     input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",

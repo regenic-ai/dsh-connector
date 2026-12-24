@@ -126,7 +126,7 @@ export const dshTaskExecutor: TaskExecutor = {
 
   async start(input: ExecutorStartInput, ctx: ExecutorContext) {
     const local = dshCanReadLocalWorkspace(ctx.env);
-    const access = local ? input.conversation?.access : undefined;
+    const access = input.conversation?.access;
     const selfServe = access?.agent_key && input.conversation?.task
       ? (await ensureDshContextPatch(access, ctx.env).catch(() => ({ ready: false }))).ready
       : false;

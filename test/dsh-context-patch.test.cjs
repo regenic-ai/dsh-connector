@@ -163,6 +163,26 @@ describe("dshTaskExecutor self-serve start", () => {
     return { url, close: () => new Promise((resolve) => server.close(resolve)) };
   }
 
+  it("keeps Core schedule tools when DSH is reached through a base URL", async () => {
+    const home = await mkdtemp(join(tmpdir(), "dsh-home-"));
+    const stub = await kernel(true);
+    const sent = [];
+    try {
+      const run = input();
+      run.conversation.access = { ...access, url: stub.url };
+      run.task_instruction = "每天 10:40 调研";
+      await dshTaskExecutor.start(run, {
+        ...ctx({ DSH_HOME: home, REGENIC_DSH_BASE_URL: "http://127.0.0.1:3080" }, []),
+        writeStdin: async (_thread, text) => { sent.push(text); },
+      });
+      assert.match(sent[0], /create_schedule/);
+      assert.match(sent[0], /schedule_create/);
+      assert.match(sent[0], /每天 10:40 调研/);
+    } finally {
+      await stub.close();
+    }
+  });
+
   it("lets DSH read the chat on the run that writes the patch once DSH reconnects", async () => {
     const home = await mkdtemp(join(tmpdir(), "dsh-home-"));
     const stub = await kernel(true);
@@ -176,6 +196,7 @@ describe("dshTaskExecutor self-serve start", () => {
       const tools = await listDshContextTools({ ...access, url: stub.url });
       assert.equal(tools.schedule, true);
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /create_schedule/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /schedule_create/);
     } finally {
       await stub.close();
     }
