@@ -40,6 +40,60 @@ import {
   createDshWebSyncSource,
 } from "./dsh-sync-source";
 
+type CancelSession = (sessionId: string) => Promise<void>;
+const installationCancels = new Map<string, CancelSession>();
+const sessionInstallations = new Map<string, Set<string>>();
+
+/** Remember the live DSH web client so executor cancel uses the same credential as the connector. */
+export function bindDshSessionCancel(
+  installation: { id: string; config: Record<string, unknown>; credentials_ref?: string },
+  host: Pick<ConnectorHost, "secrets">,
+  env: NodeJS.ProcessEnv,
+  fetch?: DshFetch,
+): void {
+  installationCancels.set(installation.id, async (sessionId: string) => {
+    const access_token = await host.secrets?.read("dsh-session", installation.id, "token");
+    await dshWebRpcClient(installation, env, { access_token, fetch }).sessionCancel(sessionId);
+  });
+  const pinned = configString(installation.config, "session_id");
+  if (pinned) bindDshSessionInstallation(pinned, installation.id);
+}
+
+export function dropDshSessionCancel(installationId: string): void {
+  installationCancels.delete(installationId);
+  for (const [sessionId, installations] of sessionInstallations) {
+    installations.delete(installationId);
+    if (installations.size === 0) sessionInstallations.delete(sessionId);
+  }
+}
+
+export async function cancelBoundDshSession(
+  sessionId: string,
+  installationId?: string,
+): Promise<void> {
+  const owners = [...(sessionInstallations.get(sessionId) ?? [])]
+    .filter((installationId) => installationCancels.has(installationId));
+  if (installationId) {
+    const cancel = installationCancels.get(installationId);
+    if (!cancel) throw new Error("DSH cancel is not bound to this live installation");
+    await cancel(sessionId);
+    return;
+  }
+  if (owners.length === 0) {
+    throw new Error("DSH cancel is not bound to a live installation");
+  }
+  if (owners.length !== 1) {
+    throw new Error("DSH cancel is ambiguous across live installations");
+  }
+  await installationCancels.get(owners[0])!(sessionId);
+}
+
+function bindDshSessionInstallation(sessionId: string, installationId: string): void {
+  const installations = sessionInstallations.get(sessionId) ?? new Set<string>();
+  installations.add(installationId);
+  sessionInstallations.set(sessionId, installations);
+}
+
 export const dshSessionDriver: ChannelDriver = {
   connector_type: "dsh-session",
   source: "dsh",
@@ -118,6 +172,7 @@ export const dshSessionDriver: ChannelDriver = {
   },
 
   async startInstallation(installation, host) {
+    bindDshSessionCancel(installation, host, process.env);
     if (!host.push || !host.livePush) {
       return;
     }
@@ -133,6 +188,7 @@ export const dshSessionDriver: ChannelDriver = {
   },
 
   async stopInstallation(installation, host) {
+    dropDshSessionCancel(installation.id);
     host.livePush?.stop(installation.id);
   },
 
@@ -140,10 +196,12 @@ export const dshSessionDriver: ChannelDriver = {
     const access_token = await dshAccessToken(installation, env, {
       secrets: host.secrets,
     });
-    return createDshConversation(installation, env, {
+    const thread = await createDshConversation(installation, env, {
       cwd: options?.cwd,
       access_token,
     });
+    bindDshSessionInstallation(thread.target, installation.id);
+    return thread;
   },
 
   async resolveStreams(installation, host, env, options) {
@@ -588,9 +646,14 @@ export async function mountDshSessions(
     });
   }
   const wanted = new Set(sessionIds.map((sessionId) => dshStreamKey(sessionId)));
-  return registry
+  const streams = registry
     .listStreams(installation.id)
     .filter((stream) => wanted.has(stream.stream_key));
+  const mounted = new Set(streams.map((stream) => stream.stream_key));
+  for (const sessionId of sessionIds) {
+    if (mounted.has(dshStreamKey(sessionId))) bindDshSessionInstallation(sessionId, installation.id);
+  }
+  return streams;
 }
 
 async function mountInstalled(

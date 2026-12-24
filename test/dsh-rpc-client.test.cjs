@@ -380,6 +380,34 @@ describe("DshWebRpcClient", () => {
     );
   });
 
+  it("cancels the active DSH turn through session/cancel", async () => {
+    const calls = [];
+    const client = new DshWebRpcClient({
+      base_url: "http://127.0.0.1:3080",
+      createId: () => "rpc-cancel",
+      async fetch(url, init) {
+        calls.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              type: "server-response",
+              rpcId: "rpc-cancel",
+              result: { ok: true, value: { accepted: true } },
+            };
+          },
+        };
+      },
+    });
+
+    await client.sessionCancel("sess-1");
+
+    assert.equal(calls[0].url, "http://127.0.0.1:3080/api/session/cancel");
+    assert.equal(calls[0].body.method, "session/cancel");
+    assert.deepEqual(calls[0].body.payload.args.request, { sessionId: "sess-1" });
+  });
+
   it("sends a strict session/prompt request with wire image parts", async () => {
     const calls = [];
     const client = new DshWebRpcClient({

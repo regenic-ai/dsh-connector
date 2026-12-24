@@ -370,6 +370,13 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
         ...(requestId ? { request_id: requestId } : {}),
       };
     }
+    if (isDshInternalPrompt(text)) {
+      return {
+        ...sourceFact(event, "unknown", "dsh/internal-prompt"),
+        actor_id: sourceKind || "user",
+        ...(requestId ? { request_id: requestId } : {}),
+      };
+    }
     if (sourceKind && sourceKind !== "user") {
       return {
         type: "user/message",
@@ -399,6 +406,9 @@ export function classifyDshHistoryEvent(event: DshHistoryEvent): {
     const text = extractTextBlocks(assistantMessageFromData(event.data));
     if (!text) {
       return sourceFact(event, "unknown", "assistant/message");
+    }
+    if (isDshInternalPrompt(text)) {
+      return sourceFact(event, "unknown", "dsh/internal-prompt");
     }
     const index = turnNumber(event.data);
     const requestId = sourceRequestId(event.data);
@@ -792,6 +802,10 @@ function formatAskUserQuestion(question: unknown): string[] {
     return [`- ${option.label.trim()}${description}`];
   });
   return [lines.length > 0 ? `${prompt}\n${lines.join("\n")}` : prompt];
+}
+
+function isDshInternalPrompt(text: string): boolean {
+  return /<system-reminder>|<available_skills>|Current DeepSeek Harness implementation checkout:|Time sampled while preparing turn |^background job bash-/i.test(text);
 }
 
 function extractTextBlocks(message: unknown): string | undefined {

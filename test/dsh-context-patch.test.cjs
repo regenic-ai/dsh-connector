@@ -7,8 +7,10 @@ const { describe, it } = require("node:test");
 const {
   DSH_CONTEXT_PATCH_BEGIN,
   dshContextPatchBlock,
+  dshScheduleInstruction,
   dshTaskExecutor,
   ensureDshContextPatch,
+  listDshContextTools,
   upsertDshContextPatch,
 } = require("../dist");
 
@@ -132,8 +134,25 @@ describe("dshTaskExecutor self-serve start", () => {
   async function kernel(connected) {
     const server = createServer((request, response) => {
       request.resume();
+      let raw = "";
+      request.on("data", (chunk) => { raw += chunk; });
       request.on("end", () => {
+        const body = raw ? JSON.parse(raw) : {};
         response.setHeader("content-type", "application/json");
+        if (body.method === "tools/list") {
+          response.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              tools: [
+                { name: "read_task_conversation" },
+                { name: "list_schedules" },
+                { name: "create_schedule" },
+              ],
+            },
+          }));
+          return;
+        }
         response.end(JSON.stringify({
           jsonrpc: "2.0", id: 1, result: { agent_connected_at: connected ? Date.now() : null },
         }));
@@ -143,6 +162,26 @@ describe("dshTaskExecutor self-serve start", () => {
     const url = `http://127.0.0.1:${server.address().port}/v1/agent/context/mcp`;
     return { url, close: () => new Promise((resolve) => server.close(resolve)) };
   }
+
+  it("keeps Core schedule tools when DSH is reached through a base URL", async () => {
+    const home = await mkdtemp(join(tmpdir(), "dsh-home-"));
+    const stub = await kernel(true);
+    const sent = [];
+    try {
+      const run = input();
+      run.conversation.access = { ...access, url: stub.url };
+      run.task_instruction = "每天 10:40 调研";
+      await dshTaskExecutor.start(run, {
+        ...ctx({ DSH_HOME: home, REGENIC_DSH_BASE_URL: "http://127.0.0.1:3080" }, []),
+        writeStdin: async (_thread, text) => { sent.push(text); },
+      });
+      assert.match(sent[0], /create_schedule/);
+      assert.match(sent[0], /schedule_create/);
+      assert.match(sent[0], /每天 10:40 调研/);
+    } finally {
+      await stub.close();
+    }
+  });
 
   it("lets DSH read the chat on the run that writes the patch once DSH reconnects", async () => {
     const home = await mkdtemp(join(tmpdir(), "dsh-home-"));
@@ -154,9 +193,34 @@ describe("dshTaskExecutor self-serve start", () => {
       await dshTaskExecutor.start(run, ctx({ DSH_HOME: home }, written));
       assert.equal(written[0]["AGENTS.md"].includes("A: earlier chat"), false);
       assert.match(written[0]["AGENTS.md"], /Pass run_id "run-1"/);
+      const tools = await listDshContextTools({ ...access, url: stub.url });
+      assert.equal(tools.schedule, true);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /create_schedule/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /schedule_create/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /ask_user_question/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1", schedule_ref: "flow-7" }), /Selected schedule: flow-7/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /Current time:/);
+      const occurrence = dshScheduleInstruction({ tools, run_id: "run-1", occurrence: true });
+      assert.match(occurrence, /list_schedules/);
+      assert.equal(occurrence.includes("create_schedule"), false);
     } finally {
       await stub.close();
     }
+  });
+
+  it("does not claim a schedule was created when Core schedule tools are missing", async () => {
+    const tools = await listDshContextTools(access, {
+      fetch: async () => new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { tools: [{ name: "read_task_conversation" }] },
+      })),
+    });
+    assert.equal(tools.schedule, false);
+    const instruction = dshScheduleInstruction({ tools, run_id: "run-1" });
+    assert.match(instruction, /unavailable/);
+    assert.match(instruction, /Do not claim that a schedule was created/);
+    assert.equal(instruction.includes("create_schedule"), false);
   });
 
   it("pushes the chat when DSH does not pick up the patch, then reads it later", async () => {

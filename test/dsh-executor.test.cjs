@@ -1,6 +1,14 @@
 const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
-const { composeDshStdin, dshPromptOf, dshSkillOf, dshTaskExecutor } = require("../dist");
+const {
+  bindDshSessionCancel,
+  cancelBoundDshSession,
+  composeDshStdin,
+  dropDshSessionCancel,
+  dshPromptOf,
+  dshSkillOf,
+  dshTaskExecutor,
+} = require("../dist");
 const { bindDshSessionUsage, dshUsageCheckpoint, rememberDshUsageBaseline } = require("../dist/dsh-run-usage");
 
 function ctx(overrides = {}) {
@@ -16,6 +24,59 @@ function ctx(overrides = {}) {
 }
 
 describe("dshTaskExecutor", () => {
+  it("cancels a shared session through the executor's pinned installation", async () => {
+    const calls = [];
+    const fetch = async (url, init) => {
+      const request = init?.body ? JSON.parse(init.body) : await url.clone().json();
+      calls.push({
+        url: typeof url === "string" ? url : url.url,
+        sessionId: request.payload.args.request.sessionId,
+      });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            type: "server-response",
+            rpcId: request.rpcId,
+            result: { ok: true, value: { accepted: true } },
+          };
+        },
+      };
+    };
+    const host = { secrets: { read: async () => undefined } };
+    try {
+      bindDshSessionCancel({ id: "install-a", config: { base_url: "http://127.0.0.1:3101", session_id: "shared" } }, host, {}, fetch);
+      bindDshSessionCancel({ id: "install-b", config: { base_url: "http://127.0.0.1:3102", session_id: "shared" } }, host, {}, fetch);
+      bindDshSessionCancel({ id: "install-c", config: { base_url: "http://127.0.0.1:3103" } }, host, {}, fetch);
+      await assert.rejects(() => cancelBoundDshSession("shared"), /ambiguous/);
+      await dshTaskExecutor.cancel(
+        { id: "run-a", status: "running", agent_thread_id: "dsh:shared" },
+        ctx({ installation_id: "install-a" }),
+      );
+      await dshTaskExecutor.cancel(
+        { id: "run-b", status: "running", agent_thread_id: "dsh:shared" },
+        ctx({ installation_id: "install-b" }),
+      );
+      await dshTaskExecutor.cancel(
+        { id: "run-c", status: "running", agent_thread_id: "dsh:restored" },
+        ctx({ installation_id: "install-c" }),
+      );
+      dropDshSessionCancel("install-a");
+      await cancelBoundDshSession("shared");
+      assert.deepEqual(calls.map((call) => [call.url, call.sessionId]), [
+        ["http://127.0.0.1:3101/api/session/cancel", "shared"],
+        ["http://127.0.0.1:3102/api/session/cancel", "shared"],
+        ["http://127.0.0.1:3103/api/session/cancel", "restored"],
+        ["http://127.0.0.1:3102/api/session/cancel", "shared"],
+      ]);
+    } finally {
+      dropDshSessionCancel("install-a");
+      dropDshSessionCancel("install-b");
+      dropDshSessionCancel("install-c");
+    }
+  });
+
   it("starts a session through the executor context, not a private HTTP client", async () => {
     const created = [];
     const sent = [];
@@ -172,6 +233,25 @@ describe("dshTaskExecutor", () => {
     );
   });
 
+  it("refuses to cancel a run that has no DSH session", async () => {
+    await assert.rejects(
+      () => dshTaskExecutor.cancel({ id: "run-1", status: "running" }, ctx()),
+      /without a session/,
+    );
+  });
+
+  it("refuses to cancel before the DSH installation binds its credential", async () => {
+    const { dropDshSessionCancel } = require("../dist/dsh-session-driver");
+    dropDshSessionCancel();
+    await assert.rejects(
+      () => dshTaskExecutor.cancel(
+        { id: "run-1", agent_thread_id: "dsh:session-1", status: "running" },
+        ctx(),
+      ),
+      /not bound/,
+    );
+  });
+
   it("distinguishes partial observations from a confirmed empty snapshot", async () => {
     const run = { id: "run-1", agent_thread_id: "dsh:session-1", status: "waiting_human" };
     const question = { prompt_id: "p2", presentation: "choice", questions: [] };
@@ -280,6 +360,7 @@ describe("dshTaskExecutor", () => {
       prompt_id: "question:rpc-1",
       answers: [{ id: "choice", selected: ["Approve"] }],
     };
+    const home = await require("node:fs/promises").mkdtemp(require("node:path").join(require("node:os").tmpdir(), "dsh-answer-"));
     const handle = await dshTaskExecutor.resume(
       {
         run,
@@ -288,6 +369,7 @@ describe("dshTaskExecutor", () => {
         answer,
       },
       ctx({
+        env: { DSH_HOME: home },
         answerPrompt: async (thread, input) => {
           answered.push({ thread, input });
           return { accepted: true };
@@ -299,6 +381,62 @@ describe("dshTaskExecutor", () => {
       input: answer,
     }]);
     assert.equal(handle.status, "running");
+  });
+
+  it("rediscovers Core schedule tools when a follow-up continues the run", async () => {
+    const { createServer } = require("node:http");
+    const { mkdtemp, writeFile } = require("node:fs/promises");
+    const { tmpdir } = require("node:os");
+    const { join } = require("node:path");
+    const { dshContextPatchBlock } = require("../dist");
+    const home = await mkdtemp(join(tmpdir(), "dsh-resume-"));
+    const server = createServer((request, response) => {
+      request.resume();
+      let raw = "";
+      request.on("data", (chunk) => { raw += chunk; });
+      request.on("end", () => {
+        const body = raw ? JSON.parse(raw) : {};
+        response.setHeader("content-type", "application/json");
+        if (body.method === "tools/list") {
+          response.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { tools: [{ name: "list_schedules" }, { name: "create_schedule" }] },
+          }));
+          return;
+        }
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}/v1/agent/context/mcp`;
+    await writeFile(join(home, "cordis.patch.yml"), `${dshContextPatchBlock({ url, agent_key: "rgk1.sig" })}\n`);
+    const sent = [];
+    try {
+      await dshTaskExecutor.resume(
+        {
+          run: {
+            id: "run-1",
+            agent_thread_id: "dsh:session-1",
+            status: "running",
+            run_mode: "interactive",
+          },
+          work_item: { id: "w1", thread_id: "feishu:oc_1" },
+          recipe: { id: "r1", executor_config: {} },
+          input: "改到周一",
+        },
+        ctx({
+          env: { DSH_HOME: home },
+          writeStdin: async (_thread, text) => { sent.push(text); },
+        }),
+      );
+      assert.match(sent[0], /改到周一/);
+      assert.match(sent[0], /create_schedule/);
+      assert.match(sent[0], /schedule_create/);
+      assert.match(sent[0], /run_id "run-1"/);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("reports this run's token increase without blocking a failed projection read", async () => {

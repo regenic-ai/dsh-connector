@@ -121,6 +121,126 @@ export async function ensureDshContextPatch(
   return { ready: await waitForDshContextConnect(access, since, options) };
 }
 
+export interface DshDiscoveredTools {
+  names: string[];
+  schedule: boolean;
+}
+
+/** Read the managed MCP address from the user patch. A patch file alone is not proof of tools. */
+export async function readManagedDshContextAccess(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Pick<WorkContextAccess, "url" | "agent_key"> | undefined> {
+  let text: string;
+  try {
+    text = await readFile(dshUserPatchPath(env), "utf8");
+  } catch {
+    return undefined;
+  }
+  const begin = text.indexOf(DSH_CONTEXT_PATCH_BEGIN);
+  const end = text.indexOf(DSH_CONTEXT_PATCH_END, begin);
+  if (begin < 0 || end < 0) return undefined;
+  const block = text.slice(begin, end);
+  const url = /(?:^|\n)\s*url:\s*"([^"]+)"/.exec(block)?.[1];
+  const agentKey = /(?:^|\n)\s*Authorization:\s*"Bearer ([^"]+)"/.exec(block)?.[1];
+  if (!url || !agentKey) return undefined;
+  return { url, agent_key: agentKey };
+}
+
+/** Live tools/list for the current MCP transport. A patch file alone is not proof. */
+export async function listDshContextTools(
+  access: Pick<WorkContextAccess, "url" | "agent_key">,
+  options: DshContextPatchOptions = {},
+): Promise<DshDiscoveredTools> {
+  if (!access.agent_key) return { names: [], schedule: false };
+  const fetcher = options.fetch ?? fetch;
+  try {
+    const response = await fetcher(access.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${access.agent_key}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    if (!response.ok) return { names: [], schedule: false };
+    const body = await response.json() as { result?: { tools?: Array<{ name?: unknown }> } };
+    const names = (body.result?.tools ?? [])
+      .map((tool) => typeof tool.name === "string" ? tool.name : "")
+      .filter(Boolean);
+    return {
+      names,
+      schedule: names.includes("create_schedule") && names.includes("list_schedules"),
+    };
+  } catch {
+    return { names: [], schedule: false };
+  }
+}
+
+const SCHEDULE_WRITE_TOOLS = new Set([
+  "create_schedule",
+  "update_schedule",
+  "pause_schedule",
+  "resume_schedule",
+  "run_schedule",
+  "retarget_schedule",
+]);
+
+export function dshScheduleInstruction(input: {
+  tools: DshDiscoveredTools;
+  run_id?: string;
+  occurrence?: boolean;
+  timezone?: string;
+  now?: string;
+  schedule_ref?: string;
+}): string {
+  if (!input.tools.schedule) {
+    return "Regenic scheduling tools are unavailable. Do not claim that a schedule was created, and do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
+  }
+  const zone = input.timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const now = input.now?.trim() || new Date().toISOString();
+  const forbid = "Do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
+  const names = input.occurrence
+    ? input.tools.names.filter((name) => !SCHEDULE_WRITE_TOOLS.has(name))
+    : input.tools.names;
+  if (input.occurrence) {
+    return [
+      "This is a scheduled occurrence. Perform the saved instruction once.",
+      "Do not create, update, pause or resume schedules.",
+      forbid,
+      `Current time: ${now}.`,
+      `Current time zone: ${zone}.`,
+      input.schedule_ref ? `Selected schedule: ${input.schedule_ref}.` : "",
+      `Available tools: ${names.join(", ")}.`,
+      input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
+    ].filter(Boolean).join(" ");
+  }
+  return [
+    "Use only the regenic-context tools for recurring work.",
+    forbid,
+    "Ask for a missing time or an ambiguous target.",
+    "For a similar or paused schedule, call the matching Core tool and wait for its receipt. Do not use ask_user_question to confirm a schedule write.",
+    "To send future reports to this conversation, call retarget_schedule. Do not pass a destination.",
+    "Report only the state in the Core receipt.",
+    "After a timeout, query the same operation. Do not create the schedule again.",
+    `Current time: ${now}.`,
+    `Current time zone: ${zone}.`,
+    input.schedule_ref ? `Selected schedule: ${input.schedule_ref}. Use this ref unless the user names another task.` : "",
+    `Available tools: ${names.join(", ")}.`,
+    input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+export function dshScheduleRef(config: Record<string, unknown> | undefined): string | undefined {
+  const origin = config?.schedule_origin;
+  if (origin && typeof origin === "object" && !Array.isArray(origin)) {
+    const ref = (origin as { schedule_ref?: unknown }).schedule_ref;
+    if (typeof ref === "string" && ref.trim()) return ref.trim();
+  }
+  return typeof config?.selected_schedule_id === "string" && config.selected_schedule_id.trim()
+    ? config.selected_schedule_id.trim()
+    : undefined;
+}
+
 /** True once an agent holding the agent key has listed the tools at or after `since`. */
 export async function waitForDshContextConnect(
   access: Pick<WorkContextAccess, "url" | "agent_key">,

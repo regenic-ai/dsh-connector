@@ -15,13 +15,20 @@ import {
 } from "@regenic/connector-contract";
 import { dshLocaleTables } from "./locales";
 import { resolveOperatorDshBaseUrl } from "./dsh-url";
-import { ensureDshContextPatch } from "./dsh-context-patch";
+import {
+  dshScheduleInstruction,
+  dshScheduleRef,
+  ensureDshContextPatch,
+  listDshContextTools,
+  readManagedDshContextAccess,
+} from "./dsh-context-patch";
 import {
   dshUsageCheckpoint,
   rememberDshUsageBaseline,
   restoreDshUsageBaseline,
   takeDshRunUsage,
 } from "./dsh-run-usage";
+import { cancelBoundDshSession } from "./dsh-session-driver";
 
 export const DSH_PROMPT_FIELD = "prompt";
 export const DSH_SKILL_FIELD = "skill";
@@ -122,18 +129,34 @@ export const dshTaskExecutor: TaskExecutor = {
 
   async start(input: ExecutorStartInput, ctx: ExecutorContext) {
     const local = dshCanReadLocalWorkspace(ctx.env);
-    const access = local ? input.conversation?.access : undefined;
+    const access = input.conversation?.access;
     const selfServe = access?.agent_key && input.conversation?.task
       ? (await ensureDshContextPatch(access, ctx.env).catch(() => ({ ready: false }))).ready
       : false;
+    const tools = selfServe && access
+      ? await listDshContextTools(access)
+      : { names: [], schedule: false };
     const prepared = await prepareLocalAgentStart(input, ctx, {
       local,
       self_serve: selfServe,
       ...(selfServe && access?.run_id ? { self_serve_fields: { run_id: access.run_id } } : {}),
     });
+    const occurrence = input.mode === "unattended";
+    const prompt = [
+      input.task_instruction,
+      selfServe ? dshScheduleInstruction({
+        tools,
+        run_id: access?.run_id,
+        occurrence,
+        timezone: typeof input.recipe.executor_config?.timezone === "string"
+          ? input.recipe.executor_config.timezone
+          : undefined,
+        schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
+      }) : "",
+    ].filter(Boolean).join("\n\n");
     const stdin = composeDshStdin({
       skill: dshSkillOf(input.recipe.executor_config),
-      prompt: input.task_instruction,
+      prompt,
       evidence_text: prepared.evidence_text,
     });
     const prior = input.continue_thread_id?.trim();
@@ -183,7 +206,23 @@ export const dshTaskExecutor: TaskExecutor = {
       if (!sysoutId) {
         throw new Error("DSH executor cannot take more input");
       }
-      await ctx.writeStdin(parseConversationThread(sysoutId), followUp);
+      const access = await readManagedDshContextAccess(ctx.env);
+      const tools = access
+        ? await listDshContextTools(access)
+        : { names: [], schedule: false };
+      const occurrence = input.run.run_mode === "unattended" || input.run.trigger_kind === "pull";
+      await ctx.writeStdin(
+        parseConversationThread(sysoutId),
+        `${followUp}\n\n${dshScheduleInstruction({
+          tools,
+          run_id: input.run.id,
+          occurrence,
+          schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
+        })}`,
+      );
+    } else {
+      const access = await readManagedDshContextAccess(ctx.env);
+      if (access) await listDshContextTools(access);
     }
     if (input.answer) {
       const sysoutId = input.run.agent_thread_id ?? input.run.external_run_id;
@@ -208,6 +247,28 @@ export const dshTaskExecutor: TaskExecutor = {
         .map((prompt) => [prompt.prompt_id, prompt]),
     );
     return { ...handle, prompts: [...remaining.values()] };
+  },
+
+  async cancel(run: WorkRun, ctx: ExecutorContext): Promise<ExecutorRunHandle> {
+    const sysoutId = run.agent_thread_id ?? run.external_run_id;
+    if (!sysoutId) {
+      throw new Error("DSH executor cannot cancel a run without a session");
+    }
+    const thread = parseConversationThread(sysoutId);
+    await cancelBoundDshSession(thread.target, ctx.installation_id);
+    return {
+      external_run_id: sysoutId,
+      agent_thread_id: sysoutId,
+      status: "cancelled",
+      request_closed: true,
+      result: { summary: "cancelled", kind: "error", reason: "cancelled" },
+      prompts: [],
+      transcript: {
+        kind: "system",
+        text: "",
+        turn: { state: "ended", ok: false, reason: "cancelled" },
+      },
+    };
   },
 
   async status(run: WorkRun, ctx: ExecutorContext): Promise<ExecutorRunHandle> {
