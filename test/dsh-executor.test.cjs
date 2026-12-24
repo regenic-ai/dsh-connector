@@ -112,6 +112,18 @@ describe("dshTaskExecutor", () => {
     assert.equal(dshTaskExecutor.capabilities().client_tools, true);
   });
 
+  it("does not advertise client tools when DSH is remote", () => {
+    const prior = process.env.REGENIC_DSH_BASE_URL;
+    process.env.REGENIC_DSH_BASE_URL = "https://dsh.example";
+    try {
+      assert.equal(dshTaskExecutor.capabilities().client_tools, false);
+      assert.equal(dshTaskExecutor.capabilities().local_workspace, false);
+    } finally {
+      if (prior === undefined) delete process.env.REGENIC_DSH_BASE_URL;
+      else process.env.REGENIC_DSH_BASE_URL = prior;
+    }
+  });
+
   it("loads short history through AGENTS.md and keeps stdin as the current task", async () => {
     const written = [];
     const spawned = [];

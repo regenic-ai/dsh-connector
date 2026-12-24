@@ -95,8 +95,8 @@ export const dshTaskExecutor: TaskExecutor = {
       prompts: true,
       steer: true,
       continue: true,
-      client_tools: true,
-      local_workspace: true,
+      client_tools: dshCanReadLocalWorkspace(),
+      local_workspace: dshCanReadLocalWorkspace(),
       wait: true,
       // Require proof on each observation, never trust a session-level exit.
       output_proven: false,
