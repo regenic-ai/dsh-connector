@@ -1,6 +1,14 @@
 const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
-const { composeDshStdin, dshPromptOf, dshSkillOf, dshTaskExecutor } = require("../dist");
+const {
+  bindDshSessionCancel,
+  cancelBoundDshSession,
+  composeDshStdin,
+  dropDshSessionCancel,
+  dshPromptOf,
+  dshSkillOf,
+  dshTaskExecutor,
+} = require("../dist");
 const { bindDshSessionUsage, dshUsageCheckpoint, rememberDshUsageBaseline } = require("../dist/dsh-run-usage");
 
 function ctx(overrides = {}) {
@@ -16,6 +24,45 @@ function ctx(overrides = {}) {
 }
 
 describe("dshTaskExecutor", () => {
+  it("cancels each session through its own live installation", async () => {
+    const calls = [];
+    const fetch = async (url, init) => {
+      const request = init?.body ? JSON.parse(init.body) : await url.clone().json();
+      calls.push({
+        url: typeof url === "string" ? url : url.url,
+        sessionId: request.payload.args.request.sessionId,
+      });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            type: "server-response",
+            rpcId: request.rpcId,
+            result: { ok: true, value: { accepted: true } },
+          };
+        },
+      };
+    };
+    const host = { secrets: { read: async () => undefined } };
+    try {
+      bindDshSessionCancel({ id: "install-a", config: { base_url: "http://127.0.0.1:3101", session_id: "session-a" } }, host, {}, fetch);
+      bindDshSessionCancel({ id: "install-b", config: { base_url: "http://127.0.0.1:3102", session_id: "session-b" } }, host, {}, fetch);
+      await cancelBoundDshSession("session-a");
+      await cancelBoundDshSession("session-b");
+      dropDshSessionCancel("install-a");
+      await cancelBoundDshSession("session-b");
+      assert.deepEqual(calls.map((call) => [call.url, call.sessionId]), [
+        ["http://127.0.0.1:3101/api/session/cancel", "session-a"],
+        ["http://127.0.0.1:3102/api/session/cancel", "session-b"],
+        ["http://127.0.0.1:3102/api/session/cancel", "session-b"],
+      ]);
+    } finally {
+      dropDshSessionCancel("install-a");
+      dropDshSessionCancel("install-b");
+    }
+  });
+
   it("starts a session through the executor context, not a private HTTP client", async () => {
     const created = [];
     const sent = [];
