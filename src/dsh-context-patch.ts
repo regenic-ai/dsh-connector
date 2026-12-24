@@ -124,6 +124,7 @@ export async function ensureDshContextPatch(
 export interface DshDiscoveredTools {
   names: string[];
   schedule: boolean;
+  client: boolean;
 }
 
 /** Read the managed MCP address from the user patch. A patch file alone is not proof of tools. */
@@ -151,7 +152,7 @@ export async function listDshContextTools(
   access: Pick<WorkContextAccess, "url" | "agent_key">,
   options: DshContextPatchOptions = {},
 ): Promise<DshDiscoveredTools> {
-  if (!access.agent_key) return { names: [], schedule: false };
+  if (!access.agent_key) return { names: [], schedule: false, client: false };
   const fetcher = options.fetch ?? fetch;
   try {
     const response = await fetcher(access.url, {
@@ -162,7 +163,7 @@ export async function listDshContextTools(
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    if (!response.ok) return { names: [], schedule: false };
+    if (!response.ok) return { names: [], schedule: false, client: false };
     const body = await response.json() as { result?: { tools?: Array<{ name?: unknown }> } };
     const names = (body.result?.tools ?? [])
       .map((tool) => typeof tool.name === "string" ? tool.name : "")
@@ -170,10 +171,32 @@ export async function listDshContextTools(
     return {
       names,
       schedule: names.includes("create_schedule") && names.includes("list_schedules"),
+      client: names.some((name) => CLIENT_TOOL_NAMES.has(name)),
     };
   } catch {
-    return { names: [], schedule: false };
+    return { names: [], schedule: false, client: false };
   }
+}
+
+const CLIENT_TOOL_NAMES = new Set([
+  "ask_user",
+  "send_message",
+  "start_task",
+  "remember",
+  "stay_quiet",
+]);
+
+export function dshClientToolInstruction(input: {
+  tools: DshDiscoveredTools;
+  run_id?: string;
+}): string {
+  if (!input.tools.client) return "";
+  const names = input.tools.names.filter((name) => CLIENT_TOOL_NAMES.has(name));
+  return [
+    `Client tools (${names.join(", ")}) return {"status":"waiting"} at once.`,
+    "End the turn after calling one. The result arrives in the next message; continue from it.",
+    !input.tools.schedule && input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 const SCHEDULE_WRITE_TOOLS = new Set([

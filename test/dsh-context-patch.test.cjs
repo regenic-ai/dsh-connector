@@ -7,6 +7,7 @@ const { describe, it } = require("node:test");
 const {
   DSH_CONTEXT_PATCH_BEGIN,
   dshContextPatchBlock,
+  dshClientToolInstruction,
   dshScheduleInstruction,
   dshTaskExecutor,
   ensureDshContextPatch,
@@ -221,6 +222,24 @@ describe("dshTaskExecutor self-serve start", () => {
     assert.match(instruction, /unavailable/);
     assert.match(instruction, /Do not claim that a schedule was created/);
     assert.equal(instruction.includes("create_schedule"), false);
+  });
+
+  it("tells DSH to stop after a client tool returns waiting", async () => {
+    const tools = await listDshContextTools(access, {
+      fetch: async () => new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { tools: [{ name: "send_message" }, { name: "ask_user" }] },
+      })),
+    });
+    assert.equal(tools.client, true);
+    const instruction = dshClientToolInstruction({ tools, run_id: "run-1" });
+    assert.match(instruction, /waiting/);
+    assert.match(instruction, /send_message/);
+    assert.match(instruction, /Pass run_id "run-1"/);
+    const both = { ...tools, names: [...tools.names, "create_schedule", "list_schedules"], schedule: true };
+    const prompt = [dshScheduleInstruction({ tools: both, run_id: "run-1" }), dshClientToolInstruction({ tools: both, run_id: "run-1" })].join("\n\n");
+    assert.equal(prompt.match(/Pass run_id/g).length, 1);
   });
 
   it("pushes the chat when DSH does not pick up the patch, then reads it later", async () => {

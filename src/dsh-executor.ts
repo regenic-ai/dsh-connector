@@ -16,6 +16,7 @@ import {
 import { dshLocaleTables } from "./locales";
 import { resolveOperatorDshBaseUrl } from "./dsh-url";
 import {
+  dshClientToolInstruction,
   dshScheduleInstruction,
   dshScheduleRef,
   ensureDshContextPatch,
@@ -78,7 +79,9 @@ export function composeDshStdin(input: {
   if (blocks.length === 0) {
     return input.evidence_text;
   }
-  return [...blocks, "", "WORK", input.evidence_text].join("\n");
+  return input.evidence_text.trim()
+    ? [...blocks, "", "WORK", input.evidence_text].join("\n")
+    : blocks.join("\n");
 }
 
 export const dshTaskExecutor: TaskExecutor = {
@@ -92,6 +95,7 @@ export const dshTaskExecutor: TaskExecutor = {
       prompts: true,
       steer: true,
       continue: true,
+      client_tools: true,
       local_workspace: true,
       wait: true,
       // Require proof on each observation, never trust a session-level exit.
@@ -135,7 +139,7 @@ export const dshTaskExecutor: TaskExecutor = {
       : false;
     const tools = selfServe && access
       ? await listDshContextTools(access)
-      : { names: [], schedule: false };
+      : { names: [], schedule: false, client: false };
     const prepared = await prepareLocalAgentStart(input, ctx, {
       local,
       self_serve: selfServe,
@@ -153,6 +157,7 @@ export const dshTaskExecutor: TaskExecutor = {
           : undefined,
         schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
       }) : "",
+      selfServe ? dshClientToolInstruction({ tools, run_id: access?.run_id }) : "",
     ].filter(Boolean).join("\n\n");
     const stdin = composeDshStdin({
       skill: dshSkillOf(input.recipe.executor_config),
@@ -206,20 +211,7 @@ export const dshTaskExecutor: TaskExecutor = {
       if (!sysoutId) {
         throw new Error("DSH executor cannot take more input");
       }
-      const access = await readManagedDshContextAccess(ctx.env);
-      const tools = access
-        ? await listDshContextTools(access)
-        : { names: [], schedule: false };
-      const occurrence = input.run.run_mode === "unattended" || input.run.trigger_kind === "pull";
-      await ctx.writeStdin(
-        parseConversationThread(sysoutId),
-        `${followUp}\n\n${dshScheduleInstruction({
-          tools,
-          run_id: input.run.id,
-          occurrence,
-          schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
-        })}`,
-      );
+      await ctx.writeStdin(parseConversationThread(sysoutId), followUp);
     } else {
       const access = await readManagedDshContextAccess(ctx.env);
       if (access) await listDshContextTools(access);

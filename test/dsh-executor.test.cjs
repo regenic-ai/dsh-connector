@@ -109,6 +109,7 @@ describe("dshTaskExecutor", () => {
     assert.equal(dshTaskExecutor.capabilities().local_workspace, true);
     assert.equal(dshTaskExecutor.capabilities().wait, true);
     assert.equal(dshTaskExecutor.capabilities().output_proven, false);
+    assert.equal(dshTaskExecutor.capabilities().client_tools, true);
   });
 
   it("loads short history through AGENTS.md and keeps stdin as the current task", async () => {
@@ -383,60 +384,23 @@ describe("dshTaskExecutor", () => {
     assert.equal(handle.status, "running");
   });
 
-  it("rediscovers Core schedule tools when a follow-up continues the run", async () => {
-    const { createServer } = require("node:http");
-    const { mkdtemp, writeFile } = require("node:fs/promises");
-    const { tmpdir } = require("node:os");
-    const { join } = require("node:path");
-    const { dshContextPatchBlock } = require("../dist");
-    const home = await mkdtemp(join(tmpdir(), "dsh-resume-"));
-    const server = createServer((request, response) => {
-      request.resume();
-      let raw = "";
-      request.on("data", (chunk) => { raw += chunk; });
-      request.on("end", () => {
-        const body = raw ? JSON.parse(raw) : {};
-        response.setHeader("content-type", "application/json");
-        if (body.method === "tools/list") {
-          response.end(JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { tools: [{ name: "list_schedules" }, { name: "create_schedule" }] },
-          }));
-          return;
-        }
-        response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
-      });
-    });
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const url = `http://127.0.0.1:${server.address().port}/v1/agent/context/mcp`;
-    await writeFile(join(home, "cordis.patch.yml"), `${dshContextPatchBlock({ url, agent_key: "rgk1.sig" })}\n`);
+  it("sends a follow-up to the running session as written", async () => {
     const sent = [];
-    try {
-      await dshTaskExecutor.resume(
-        {
-          run: {
-            id: "run-1",
-            agent_thread_id: "dsh:session-1",
-            status: "running",
-            run_mode: "interactive",
-          },
-          work_item: { id: "w1", thread_id: "feishu:oc_1" },
-          recipe: { id: "r1", executor_config: {} },
-          input: "改到周一",
+    await dshTaskExecutor.resume(
+      {
+        run: {
+          id: "run-1",
+          agent_thread_id: "dsh:session-1",
+          status: "running",
+          run_mode: "interactive",
         },
-        ctx({
-          env: { DSH_HOME: home },
-          writeStdin: async (_thread, text) => { sent.push(text); },
-        }),
-      );
-      assert.match(sent[0], /改到周一/);
-      assert.match(sent[0], /create_schedule/);
-      assert.match(sent[0], /schedule_create/);
-      assert.match(sent[0], /run_id "run-1"/);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+        work_item: { id: "w1", thread_id: "feishu:oc_1" },
+        recipe: { id: "r1", executor_config: {} },
+        input: "改到周一",
+      },
+      ctx({ writeStdin: async (_thread, text) => { sent.push(text); } }),
+    );
+    assert.deepEqual(sent, ["改到周一"]);
   });
 
   it("reports this run's token increase without blocking a failed projection read", async () => {
