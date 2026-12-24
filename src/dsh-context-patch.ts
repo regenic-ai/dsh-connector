@@ -176,23 +176,41 @@ export async function listDshContextTools(
   }
 }
 
+const SCHEDULE_WRITE_TOOLS = new Set([
+  "create_schedule",
+  "update_schedule",
+  "pause_schedule",
+  "resume_schedule",
+  "run_schedule",
+  "retarget_schedule",
+]);
+
 export function dshScheduleInstruction(input: {
   tools: DshDiscoveredTools;
   run_id?: string;
   occurrence?: boolean;
   timezone?: string;
+  now?: string;
+  schedule_ref?: string;
 }): string {
   if (!input.tools.schedule) {
     return "Regenic scheduling tools are unavailable. Do not claim that a schedule was created, and do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
   }
   const zone = input.timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const now = input.now?.trim() || new Date().toISOString();
   const forbid = "Do not call DSH schedule_create, schedule_list, schedule_view, or schedule_edit.";
+  const names = input.occurrence
+    ? input.tools.names.filter((name) => !SCHEDULE_WRITE_TOOLS.has(name))
+    : input.tools.names;
   if (input.occurrence) {
     return [
       "This is a scheduled occurrence. Perform the saved instruction once.",
       "Do not create, update, pause or resume schedules.",
       forbid,
-      `Available tools: ${input.tools.names.join(", ")}.`,
+      `Current time: ${now}.`,
+      `Current time zone: ${zone}.`,
+      input.schedule_ref ? `Selected schedule: ${input.schedule_ref}.` : "",
+      `Available tools: ${names.join(", ")}.`,
       input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
     ].filter(Boolean).join(" ");
   }
@@ -203,10 +221,24 @@ export function dshScheduleInstruction(input: {
     "For a similar or paused schedule, call the matching Core tool and wait for its receipt. Do not use ask_user_question to confirm a schedule write.",
     "To send future reports to this conversation, call retarget_schedule. Do not pass a destination.",
     "Report only the state in the Core receipt.",
+    "After a timeout, query the same operation. Do not create the schedule again.",
+    `Current time: ${now}.`,
     `Current time zone: ${zone}.`,
-    `Available tools: ${input.tools.names.join(", ")}.`,
+    input.schedule_ref ? `Selected schedule: ${input.schedule_ref}. Use this ref unless the user names another task.` : "",
+    `Available tools: ${names.join(", ")}.`,
     input.run_id ? `Pass run_id "${input.run_id}" on every regenic-context call.` : "",
   ].filter(Boolean).join(" ");
+}
+
+export function dshScheduleRef(config: Record<string, unknown> | undefined): string | undefined {
+  const origin = config?.schedule_origin;
+  if (origin && typeof origin === "object" && !Array.isArray(origin)) {
+    const ref = (origin as { schedule_ref?: unknown }).schedule_ref;
+    if (typeof ref === "string" && ref.trim()) return ref.trim();
+  }
+  return typeof config?.selected_schedule_id === "string" && config.selected_schedule_id.trim()
+    ? config.selected_schedule_id.trim()
+    : undefined;
 }
 
 /** True once an agent holding the agent key has listed the tools at or after `since`. */

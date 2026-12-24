@@ -198,6 +198,11 @@ describe("dshTaskExecutor self-serve start", () => {
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /create_schedule/);
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /schedule_create/);
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /ask_user_question/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1", schedule_ref: "flow-7" }), /Selected schedule: flow-7/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /Current time:/);
+      const occurrence = dshScheduleInstruction({ tools, run_id: "run-1", occurrence: true });
+      assert.match(occurrence, /list_schedules/);
+      assert.equal(occurrence.includes("create_schedule"), false);
     } finally {
       await stub.close();
     }

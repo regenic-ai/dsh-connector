@@ -299,6 +299,7 @@ describe("dshTaskExecutor", () => {
       prompt_id: "question:rpc-1",
       answers: [{ id: "choice", selected: ["Approve"] }],
     };
+    const home = await require("node:fs/promises").mkdtemp(require("node:path").join(require("node:os").tmpdir(), "dsh-answer-"));
     const handle = await dshTaskExecutor.resume(
       {
         run,
@@ -307,6 +308,7 @@ describe("dshTaskExecutor", () => {
         answer,
       },
       ctx({
+        env: { DSH_HOME: home },
         answerPrompt: async (thread, input) => {
           answered.push({ thread, input });
           return { accepted: true };

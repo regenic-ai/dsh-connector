@@ -17,6 +17,7 @@ import { dshLocaleTables } from "./locales";
 import { resolveOperatorDshBaseUrl } from "./dsh-url";
 import {
   dshScheduleInstruction,
+  dshScheduleRef,
   ensureDshContextPatch,
   listDshContextTools,
   readManagedDshContextAccess,
@@ -150,6 +151,7 @@ export const dshTaskExecutor: TaskExecutor = {
         timezone: typeof input.recipe.executor_config?.timezone === "string"
           ? input.recipe.executor_config.timezone
           : undefined,
+        schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
       }) : "",
     ].filter(Boolean).join("\n\n");
     const stdin = composeDshStdin({
@@ -215,8 +217,12 @@ export const dshTaskExecutor: TaskExecutor = {
           tools,
           run_id: input.run.id,
           occurrence,
+          schedule_ref: dshScheduleRef(input.recipe.executor_config as Record<string, unknown> | undefined),
         })}`,
       );
+    } else {
+      const access = await readManagedDshContextAccess(ctx.env);
+      if (access) await listDshContextTools(access);
     }
     if (input.answer) {
       const sysoutId = input.run.agent_thread_id ?? input.run.external_run_id;
