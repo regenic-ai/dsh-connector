@@ -172,6 +172,13 @@ export class DshWebRpcClient {
     return tokenUsageFromProjections(value);
   }
 
+  async sessionCancel(sessionId: string): Promise<{ accepted: true }> {
+    await this.call("session/cancel", {
+      request: { sessionId },
+    });
+    return { accepted: true };
+  }
+
   async sessionPrompt(input: DshSessionPromptInput): Promise<{
     accepted: true;
     rpc_id: string;

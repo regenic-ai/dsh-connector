@@ -1,6 +1,6 @@
 # Expose Regenic scheduling to DSH · DSH 调度工具适配
 
-**Proposal · 提案，尚未实现** · [Core #544](https://github.com/regenic-ai/regenic/pull/544) · [Contract and E01–E09](https://github.com/regenic-ai/regenic/blob/766ddec11d5491f0cc80597ac069bb6443960d1a/docs/en/AGENT_SCHEDULE_TOOLS.md) · [中文架构与验收标准](https://github.com/regenic-ai/regenic/blob/766ddec11d5491f0cc80597ac069bb6443960d1a/docs/zh/AGENT_SCHEDULE_TOOLS.md)
+**Implemented adapter · 适配已实现，验收未全部完成** · [Core #544](https://github.com/regenic-ai/regenic/pull/544) · [Contract and E01–E09](https://github.com/regenic-ai/regenic/blob/766ddec11d5491f0cc80597ac069bb6443960d1a/docs/en/AGENT_SCHEDULE_TOOLS.md) · [中文架构与验收标准](https://github.com/regenic-ai/regenic/blob/766ddec11d5491f0cc80597ac069bb6443960d1a/docs/zh/AGENT_SCHEDULE_TOOLS.md)
 
 ## Contract
 

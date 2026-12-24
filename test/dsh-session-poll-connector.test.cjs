@@ -25,6 +25,42 @@ function createConnector(log) {
 }
 
 describe("DshSessionPollConnector", () => {
+  it("keeps DSH internal reminders out of chat messages", () => {
+    const { classifyDshHistoryEvent } = require("../dist");
+    const reminder = classifyDshHistoryEvent({
+      type: "user/message",
+      seq: 1,
+      time: 1,
+      data: {
+        content: [{ type: "text", text: "<system-reminder>\n<available_skills>\n</available_skills>" }],
+        source: { kind: "user" },
+      },
+    });
+    assert.equal(reminder.record_type, "activity");
+    assert.equal(reminder.purpose, "unknown");
+    const sampled = classifyDshHistoryEvent({
+      type: "user/message",
+      seq: 2,
+      time: 2,
+      data: {
+        content: [{ type: "text", text: "Time sampled while preparing turn 4, step 1: 2026-12-24T10:48:30+08:00[Asia/Shanghai]" }],
+        source: { kind: "user" },
+      },
+    });
+    assert.equal(sampled.record_type, "activity");
+    const spoken = classifyDshHistoryEvent({
+      type: "user/message",
+      seq: 3,
+      time: 3,
+      data: {
+        content: [{ type: "text", text: "每天九点调研" }],
+        source: { kind: "user" },
+      },
+    });
+    assert.equal(spoken.record_type, "message");
+    assert.equal(spoken.text, "每天九点调研");
+  });
+
   it("maps journaled CLI runs into inbound and outbound records", async () => {
     const connector = createConnector(new MemoryDshRunLog([run(0, "Hello", "Hi")]));
     const result = await connector.poll(null);

@@ -40,6 +40,32 @@ import {
   createDshWebSyncSource,
 } from "./dsh-sync-source";
 
+type CancelSession = (sessionId: string) => Promise<void>;
+let boundSessionCancel: CancelSession | undefined;
+
+/** Remember the live DSH web client so executor cancel uses the same credential as the connector. */
+export function bindDshSessionCancel(
+  installation: { id: string; config: Record<string, unknown>; credentials_ref?: string },
+  host: Pick<ConnectorHost, "secrets">,
+  env: NodeJS.ProcessEnv,
+): void {
+  boundSessionCancel = async (sessionId: string) => {
+    const access_token = await host.secrets?.read("dsh-session", installation.id, "token");
+    await dshWebRpcClient(installation, env, { access_token }).sessionCancel(sessionId);
+  };
+}
+
+export function dropDshSessionCancel(): void {
+  boundSessionCancel = undefined;
+}
+
+export async function cancelBoundDshSession(sessionId: string): Promise<void> {
+  if (!boundSessionCancel) {
+    throw new Error("DSH cancel is not bound to a live installation");
+  }
+  await boundSessionCancel(sessionId);
+}
+
 export const dshSessionDriver: ChannelDriver = {
   connector_type: "dsh-session",
   source: "dsh",
@@ -118,6 +144,7 @@ export const dshSessionDriver: ChannelDriver = {
   },
 
   async startInstallation(installation, host) {
+    bindDshSessionCancel(installation, host, process.env);
     if (!host.push || !host.livePush) {
       return;
     }
@@ -133,6 +160,7 @@ export const dshSessionDriver: ChannelDriver = {
   },
 
   async stopInstallation(installation, host) {
+    dropDshSessionCancel();
     host.livePush?.stop(installation.id);
   },
 

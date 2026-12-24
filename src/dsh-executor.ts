@@ -19,6 +19,7 @@ import {
   dshScheduleInstruction,
   ensureDshContextPatch,
   listDshContextTools,
+  readManagedDshContextAccess,
 } from "./dsh-context-patch";
 import {
   dshUsageCheckpoint,
@@ -26,6 +27,7 @@ import {
   restoreDshUsageBaseline,
   takeDshRunUsage,
 } from "./dsh-run-usage";
+import { cancelBoundDshSession } from "./dsh-session-driver";
 
 export const DSH_PROMPT_FIELD = "prompt";
 export const DSH_SKILL_FIELD = "skill";
@@ -202,9 +204,18 @@ export const dshTaskExecutor: TaskExecutor = {
       if (!sysoutId) {
         throw new Error("DSH executor cannot take more input");
       }
+      const access = await readManagedDshContextAccess(ctx.env);
+      const tools = access
+        ? await listDshContextTools(access)
+        : { names: [], schedule: false };
+      const occurrence = input.run.run_mode === "unattended" || input.run.trigger_kind === "pull";
       await ctx.writeStdin(
         parseConversationThread(sysoutId),
-        `${followUp}\n\nUse Regenic scheduling tools for recurring work. Report only a Core receipt. Do not create a local timer.`,
+        `${followUp}\n\n${dshScheduleInstruction({
+          tools,
+          run_id: input.run.id,
+          occurrence,
+        })}`,
       );
     }
     if (input.answer) {
@@ -230,6 +241,28 @@ export const dshTaskExecutor: TaskExecutor = {
         .map((prompt) => [prompt.prompt_id, prompt]),
     );
     return { ...handle, prompts: [...remaining.values()] };
+  },
+
+  async cancel(run: WorkRun, ctx: ExecutorContext): Promise<ExecutorRunHandle> {
+    const sysoutId = run.agent_thread_id ?? run.external_run_id;
+    if (!sysoutId) {
+      throw new Error("DSH executor cannot cancel a run without a session");
+    }
+    const thread = parseConversationThread(sysoutId);
+    await cancelBoundDshSession(thread.target);
+    return {
+      external_run_id: sysoutId,
+      agent_thread_id: sysoutId,
+      status: "cancelled",
+      request_closed: true,
+      result: { summary: "cancelled", kind: "error", reason: "cancelled" },
+      prompts: [],
+      transcript: {
+        kind: "system",
+        text: "",
+        turn: { state: "ended", ok: false, reason: "cancelled" },
+      },
+    };
   },
 
   async status(run: WorkRun, ctx: ExecutorContext): Promise<ExecutorRunHandle> {

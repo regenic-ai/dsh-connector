@@ -172,6 +172,25 @@ describe("dshTaskExecutor", () => {
     );
   });
 
+  it("refuses to cancel a run that has no DSH session", async () => {
+    await assert.rejects(
+      () => dshTaskExecutor.cancel({ id: "run-1", status: "running" }, ctx()),
+      /without a session/,
+    );
+  });
+
+  it("refuses to cancel before the DSH installation binds its credential", async () => {
+    const { dropDshSessionCancel } = require("../dist/dsh-session-driver");
+    dropDshSessionCancel();
+    await assert.rejects(
+      () => dshTaskExecutor.cancel(
+        { id: "run-1", agent_thread_id: "dsh:session-1", status: "running" },
+        ctx(),
+      ),
+      /not bound/,
+    );
+  });
+
   it("distinguishes partial observations from a confirmed empty snapshot", async () => {
     const run = { id: "run-1", agent_thread_id: "dsh:session-1", status: "waiting_human" };
     const question = { prompt_id: "p2", presentation: "choice", questions: [] };
@@ -299,6 +318,62 @@ describe("dshTaskExecutor", () => {
       input: answer,
     }]);
     assert.equal(handle.status, "running");
+  });
+
+  it("rediscovers Core schedule tools when a follow-up continues the run", async () => {
+    const { createServer } = require("node:http");
+    const { mkdtemp, writeFile } = require("node:fs/promises");
+    const { tmpdir } = require("node:os");
+    const { join } = require("node:path");
+    const { dshContextPatchBlock } = require("../dist");
+    const home = await mkdtemp(join(tmpdir(), "dsh-resume-"));
+    const server = createServer((request, response) => {
+      request.resume();
+      let raw = "";
+      request.on("data", (chunk) => { raw += chunk; });
+      request.on("end", () => {
+        const body = raw ? JSON.parse(raw) : {};
+        response.setHeader("content-type", "application/json");
+        if (body.method === "tools/list") {
+          response.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { tools: [{ name: "list_schedules" }, { name: "create_schedule" }] },
+          }));
+          return;
+        }
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}/v1/agent/context/mcp`;
+    await writeFile(join(home, "cordis.patch.yml"), `${dshContextPatchBlock({ url, agent_key: "rgk1.sig" })}\n`);
+    const sent = [];
+    try {
+      await dshTaskExecutor.resume(
+        {
+          run: {
+            id: "run-1",
+            agent_thread_id: "dsh:session-1",
+            status: "running",
+            run_mode: "interactive",
+          },
+          work_item: { id: "w1", thread_id: "feishu:oc_1" },
+          recipe: { id: "r1", executor_config: {} },
+          input: "改到周一",
+        },
+        ctx({
+          env: { DSH_HOME: home },
+          writeStdin: async (_thread, text) => { sent.push(text); },
+        }),
+      );
+      assert.match(sent[0], /改到周一/);
+      assert.match(sent[0], /create_schedule/);
+      assert.match(sent[0], /schedule_create/);
+      assert.match(sent[0], /run_id "run-1"/);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("reports this run's token increase without blocking a failed projection read", async () => {

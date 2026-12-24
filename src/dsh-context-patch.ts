@@ -126,6 +126,26 @@ export interface DshDiscoveredTools {
   schedule: boolean;
 }
 
+/** Read the managed MCP address from the user patch. A patch file alone is not proof of tools. */
+export async function readManagedDshContextAccess(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Pick<WorkContextAccess, "url" | "agent_key"> | undefined> {
+  let text: string;
+  try {
+    text = await readFile(dshUserPatchPath(env), "utf8");
+  } catch {
+    return undefined;
+  }
+  const begin = text.indexOf(DSH_CONTEXT_PATCH_BEGIN);
+  const end = text.indexOf(DSH_CONTEXT_PATCH_END, begin);
+  if (begin < 0 || end < 0) return undefined;
+  const block = text.slice(begin, end);
+  const url = /(?:^|\n)\s*url:\s*"([^"]+)"/.exec(block)?.[1];
+  const agentKey = /(?:^|\n)\s*Authorization:\s*"Bearer ([^"]+)"/.exec(block)?.[1];
+  if (!url || !agentKey) return undefined;
+  return { url, agent_key: agentKey };
+}
+
 /** Live tools/list for the current MCP transport. A patch file alone is not proof. */
 export async function listDshContextTools(
   access: Pick<WorkContextAccess, "url" | "agent_key">,
@@ -180,6 +200,8 @@ export function dshScheduleInstruction(input: {
     "Use only the regenic-context tools for recurring work.",
     forbid,
     "Ask for a missing time or an ambiguous target.",
+    "For a similar or paused schedule, call the matching Core tool and wait for its receipt. Do not use ask_user_question to confirm a schedule write.",
+    "To send future reports to this conversation, call retarget_schedule. Do not pass a destination.",
     "Report only the state in the Core receipt.",
     `Current time zone: ${zone}.`,
     `Available tools: ${input.tools.names.join(", ")}.`,

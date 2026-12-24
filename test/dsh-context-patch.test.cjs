@@ -197,9 +197,25 @@ describe("dshTaskExecutor self-serve start", () => {
       assert.equal(tools.schedule, true);
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /create_schedule/);
       assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /schedule_create/);
+      assert.match(dshScheduleInstruction({ tools, run_id: "run-1" }), /ask_user_question/);
     } finally {
       await stub.close();
     }
+  });
+
+  it("does not claim a schedule was created when Core schedule tools are missing", async () => {
+    const tools = await listDshContextTools(access, {
+      fetch: async () => new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { tools: [{ name: "read_task_conversation" }] },
+      })),
+    });
+    assert.equal(tools.schedule, false);
+    const instruction = dshScheduleInstruction({ tools, run_id: "run-1" });
+    assert.match(instruction, /unavailable/);
+    assert.match(instruction, /Do not claim that a schedule was created/);
+    assert.equal(instruction.includes("create_schedule"), false);
   });
 
   it("pushes the chat when DSH does not pick up the patch, then reads it later", async () => {
