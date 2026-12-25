@@ -278,3 +278,37 @@ it("probes the installation base_url instead of the default 3080 port", async ()
   });
   resetDshProbeCache();
 });
+
+it("rechecks the listener before reusing an authenticated catalog cookie", async () => {
+  resetDshProbeCache();
+  let owner = "local";
+  const requests = [];
+  const options = {
+    env: { REGENIC_DSH_TOKEN: "test-token" },
+    inspectListener: async () => owner,
+    probeCommand: async () => true,
+    async fetch(url) {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      if (path === "/connect") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "./api/remote.mux", "set-cookie": "dsh-auth-test=peer; Path=/" },
+        });
+      }
+      return Response.json({
+        type: "server-response",
+        rpcId: "catalog-probe",
+        result: { ok: true, value: { items: [], hasMore: false } },
+      });
+    },
+  };
+  const first = await probeDshCatalog({ ...options, now: () => 1 });
+  assert.equal(first.services["dsh-web"].ready, true);
+  owner = "foreign";
+  const next = await probeDshCatalog({ ...options, now: () => 30_001 });
+  assert.equal(next.services["dsh-web"].hint.key, "probe.wrongTarget");
+  assert.equal(next.services["dsh-token"].hint.key, "probe.wrongTarget");
+  assert.deepEqual(requests, ["/connect", "/api/session/list"]);
+  resetDshProbeCache();
+});

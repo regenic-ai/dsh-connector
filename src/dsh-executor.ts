@@ -378,8 +378,7 @@ async function withRunUsage(
   return {
     ...handle,
     result: {
-      summary: handle.result?.summary ?? "",
-      ...handle.result,
+      ...(handle.result ?? { kind: "empty", summary: "" }),
       usage,
     },
   };
