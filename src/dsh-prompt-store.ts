@@ -273,9 +273,10 @@ export function questionPrompt(promptId: string, items: unknown): ThreadPrompt |
     return undefined;
   }
   const plan = questions.some((question) => question.presentation === "plan_review");
+  const approval = questions.length === 1 && questions[0]?.presentation === "approval";
   return {
     prompt_id: promptId,
-    presentation: plan ? "plan_review" : "choice",
+    presentation: approval ? "approval" : plan ? "plan_review" : "choice",
     title: firstText(items, "header"),
     detail: firstText(items, "detail"),
     questions: questions.map(({ presentation: _presentation, ...question }) => question),
@@ -339,7 +340,7 @@ function settleQuestionIdentity<T extends { id?: string }>(
 
 function mapQuestion(
   value: unknown,
-): Array<ThreadPrompt["questions"][number] & { presentation?: "plan_review" }> {
+): Array<ThreadPrompt["questions"][number] & { presentation?: "plan_review" | "approval" }> {
   if (!isObject(value)) {
     return [];
   }
@@ -353,6 +354,10 @@ function mapQuestion(
     return [];
   }
   const intent = isObject(value.intent) ? value.intent : undefined;
+  // DSH fixes an approval or plan review to its option labels; any other question
+  // takes free text and may be left unanswered, which DSH reports as skipped.
+  const fixed = intent?.kind === "approval" || intent?.kind === "plan-review";
+  const detail = typeof value.detail === "string" && value.detail.trim() ? value.detail.trim() : "";
   const approve =
     typeof intent?.approve === "string" && intent.approve.trim()
       ? intent.approve.trim()
@@ -369,7 +374,7 @@ function mapQuestion(
             ...(typeof option.description === "string" && option.description.trim()
               ? { description: option.description.trim() }
               : {}),
-            ...(intent?.kind === "plan-review" && approve === label
+            ...((intent?.kind === "plan-review" || intent?.kind === "approval") && approve === label
               ? { emphasized: true as const }
               : {}),
           },
@@ -384,7 +389,10 @@ function mapQuestion(
       ...(value.multiSelect === true || value.multi_select === true
         ? { multi_select: true }
         : {}),
+      ...(detail ? { detail } : {}),
+      ...(fixed ? {} : { allow_custom: true as const, allow_skip: true as const }),
       ...(intent?.kind === "plan-review" ? { presentation: "plan_review" as const } : {}),
+      ...(intent?.kind === "approval" ? { presentation: "approval" as const } : {}),
     },
   ];
 }

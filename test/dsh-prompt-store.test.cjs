@@ -68,6 +68,32 @@ describe("DSH thread prompts", () => {
     assert.equal(prompt.questions[0].options[0].description, "在下方输入群名称");
     assert.equal(prompt.questions[1].options[1].emphasized, true);
     assert.equal(prompt.questions[1].multi_select, true);
+    assert.equal(prompt.questions[0].allow_custom, true);
+    assert.equal(prompt.questions[0].allow_skip, true);
+    assert.equal(prompt.questions[1].allow_custom, undefined, "a plan review takes only its option labels");
+    assert.equal(prompt.questions[1].allow_skip, undefined);
+
+    store.offerWaterfall(questionWaterfall("ev-forms", "sess-3", [
+      { id: "plan", question: "按这个计划执行？", detail: "1. 导出\n2. 校验", options: [{ label: "执行" }, { label: "再改改" }], intent: { kind: "plan-review", approve: "执行" } },
+    ]));
+    const plan = store.snapshot("sess-3")[0];
+    assert.equal(plan.detail, "1. 导出\n2. 校验");
+    assert.equal(plan.questions[0].detail, "1. 导出\n2. 校验");
+
+    store.offerWaterfall(questionWaterfall("ev-perm", "sess-4", [
+      {
+        id: "perm",
+        question: "允许访问通讯录？",
+        detail: "读取联系人姓名",
+        options: [{ label: "本次允许" }, { label: "拒绝" }],
+        intent: { kind: "approval", approve: "本次允许", reject: "拒绝" },
+      },
+    ]));
+    const permission = store.snapshot("sess-4")[0];
+    assert.equal(permission.presentation, "approval");
+    assert.equal(permission.questions[0].options[0].emphasized, true);
+    assert.equal(permission.questions[0].detail, "读取联系人姓名");
+    assert.equal(permission.questions[0].allow_custom, undefined);
 
     store.offerWaterfall(questionWaterfall("ev-ids", "sess-2", [
       { question: "No id" },
