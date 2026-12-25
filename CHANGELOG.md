@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.10] - 2026-12-25
+
+DSH 的提问卡片重新送到助手页。DSH 0.3.0 去掉了 Mux 上的 `question/requested` 和 `/api/respond`；连接器改按 DSH 0.3.0 的 Remote Events 接收和回答：以 `interactions=answer` 建立 Mux，订阅 `$events`，把 `user-questions/request` 和 `approval/request` 瀑布事件变成卡片，答案用同一个 Peer 的 cookie 提交到 `$events/result`。重连后 DSH 重放仍在等待的事件，卡片 id 不变；被别的客户端答掉或撤回的卡片随 `cancel` 消失。限时提问在前台等待结束后转为 `continued`，从 `session/control` 的 `userQuestions` 投影读出，用 `userQuestions/answer` 回答；收件箱里已排队回复的不再列出。
+
+两路流都在线、重放窗口结束后，问题列表才算完整；重连期间卡片保留但不能提交，提交会提示稍后重试。
+
+DSH 最低要求 0.3.0-rc.5，安装步骤装确切的 `@deepseek-ai/dsh@0.3.0-rc.5`；已装的 DSH 等于或高于这个版本（按 SemVer 预发布顺序比较）都算可用，低于它时提示更新。版本只在 `src/dsh-version.ts` 定义一次。`npm run check:dsh-version` 确认这个版本已在 npm 发布、deepseek-harness 有对应的 `dsh-v<版本>` 源码标签，并列出各 npm 标签是否满足最低版本。
+
 ## [0.1.9] - 2026-12-25
 
 复用目录 cookie 前重新检查本机 DSH 监听进程。cookie 还在、端口已被别的程序占用时，不再当成原来的 DSH。

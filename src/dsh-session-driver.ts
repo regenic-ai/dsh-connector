@@ -19,8 +19,9 @@ import {
 import { DshWebRpcClient, type DshFetch } from "./dsh-rpc-client";
 import type { DshMuxOpen } from "./dsh-mux-socket";
 import {
+  dshApprovalOutcome,
   dshPromptStoreFor,
-  dshRespondValue,
+  dshQuestionAnswer,
   parseDshPromptId,
 } from "./dsh-prompt-store";
 import {
@@ -560,32 +561,46 @@ export async function answerDshPrompt(
     throw new ChannelDriverError("invalid_config", "DSH prompt_id is invalid");
   }
   const store = dshPromptStoreFor(installation.id);
-  const open = store.list(thread.target).find((item) => item.prompt_id === answer.prompt_id);
-  if (open?.questions.some((question) => question.read_only === true || !question.id)) {
+  const open = store.find(thread.target, answer.prompt_id);
+  if (!open) {
+    throw promptExpired();
+  }
+  if (open.questions.some((question) => question.read_only === true || !question.id)) {
     throw new ChannelDriverError(
       "invalid_config",
       "This question cannot be answered because a required item has no reply id",
     );
   }
-  const receipt = await dshWebRpcClient(installation, env, extras).respond({
-    rpc_id: parsed.rpcId,
-    value: dshRespondValue(thread.target, parsed, answer),
-  });
-  if (receipt.accepted) {
+  if (parsed.kind === "continued") {
+    const accepted = await dshWebRpcClient(installation, env, extras).answerQuestion({
+      sessionId: thread.target,
+      callId: parsed.callId,
+      answer: dshQuestionAnswer(answer),
+    });
     store.remove(thread.target, answer.prompt_id);
+    if (!accepted) throw promptExpired();
     return { accepted: true };
   }
-  if (receipt.reason === "not-pending") {
-    store.remove(thread.target, answer.prompt_id);
+  const respond = store.responder();
+  if (!respond) {
     throw new ChannelDriverError(
       "send_failed",
-      "This DSH question is no longer pending; the answer was not accepted",
-      "prompt_expired",
+      "DSH is reconnecting; the answer was not sent. Try again in a moment.",
     );
   }
-  throw new ChannelDriverError(
+  await respond(
+    parsed.eventId,
+    parsed.kind === "approval" ? dshApprovalOutcome(answer) : dshQuestionAnswer(answer),
+  );
+  store.remove(thread.target, answer.prompt_id);
+  return { accepted: true };
+}
+
+function promptExpired(): ChannelDriverError {
+  return new ChannelDriverError(
     "send_failed",
-    receipt.reason ?? "DSH rejected the prompt answer",
+    "This DSH question is no longer pending; the answer was not accepted",
+    "prompt_expired",
   );
 }
 

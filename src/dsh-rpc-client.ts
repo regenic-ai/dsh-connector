@@ -195,23 +195,56 @@ export class DshWebRpcClient {
     return { accepted: true, rpc_id: requestId };
   }
 
-  async respond(input: {
-    rpc_id: string;
-    value: unknown;
-  }): Promise<{ accepted: boolean; reason?: string }> {
-    const response = await this.authenticatedRequest("api/respond", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        type: "client-response",
-        rpcId: input.rpc_id,
-        result: { ok: true, value: input.value },
-      }),
+  /**
+   * Reply to a continued timed question (`userQuestions/answer`).
+   * @returns false when DSH no longer lists the call as continued.
+   */
+  async answerQuestion(input: {
+    sessionId: string;
+    callId: string;
+    answer: { answers: Array<{ id: string; selected: string[]; custom?: string }> };
+  }): Promise<boolean> {
+    const { value } = await this.call("userQuestions/answer", {
+      agentId: input.sessionId,
+      callId: input.callId,
+      answer: input.answer,
     });
+    return value === true;
+  }
+
+  /**
+   * Settle one forwarded waterfall (`$events/result`). DSH accepts the reply
+   * only from the Peer that owns the event stream, so it carries that socket's cookie.
+   */
+  async remoteEventResult(
+    connection: DshMuxConnection,
+    result: {
+      clientId: string;
+      eventId: string;
+      outcome: { kind: "result"; value: unknown } | { kind: "next" };
+    },
+  ): Promise<void> {
+    const rpcId = this.createId();
+    const endpoint = "$events/result";
+    let response: DshFetchResponse;
+    try {
+      response = await this.fetchWithCookie(`api/${endpoint}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId,
+          method: endpoint,
+          payload: { args: result },
+        }),
+      }, connection);
+    } catch (error) {
+      throw this.unavailable(error);
+    }
     if (!response.ok) {
       throw await this.statusError(response.status, this.options.access_token);
     }
-    return parseRespondReceipt(await response.json());
+    parseServerResponse(await response.json(), rpcId);
   }
 
   muxUrl(): string {
@@ -222,12 +255,13 @@ export class DshWebRpcClient {
    * DSH binds each `/connect` cookie to at most one Mux socket (a second
    * upgrade gets 409) and disposes that cookie when its socket closes, so
    * every socket gets its own cookie; the cached one is HTTP-only.
+   * `answer` makes the socket's Peer an answerer of forwarded waterfalls.
    */
-  async muxConnection(): Promise<DshMuxConnection> {
+  async muxConnection(interactions: "none" | "answer" = "none"): Promise<DshMuxConnection> {
     if (!this.options.access_token?.trim()) {
       return { url: this.muxUrl(), cookie: "" };
     }
-    return this.openConnection();
+    return this.openConnection(interactions);
   }
 
   invalidateConnection(): void {
@@ -463,7 +497,9 @@ export class DshWebRpcClient {
     return httpStatusError(status, token);
   }
 
-  private async openConnection(): Promise<DshMuxConnection> {
+  private async openConnection(
+    interactions: "none" | "answer" = "none",
+  ): Promise<DshMuxConnection> {
     const token = this.options.access_token?.trim();
     if (!token) {
       throw await this.statusError(401);
@@ -474,7 +510,7 @@ export class DshWebRpcClient {
     }
     const url = new URL(this.url("connect"));
     url.searchParams.set("token", token);
-    url.searchParams.set("interactions", "none");
+    url.searchParams.set("interactions", interactions);
     const response = await this.fetch(url.href, {
       method: "GET",
       headers: {},
@@ -661,25 +697,6 @@ function parseServerResponse(
     typeof error.message === "string" ? error.message : "DSH request failed",
     typeof error.code === "string" ? error.code : undefined,
   );
-}
-
-export function parseRespondReceipt(body: unknown): {
-  accepted: boolean;
-  reason?: string;
-} {
-  if (!isObject(body)) {
-    throw new DshApiError("DSH respond receipt is invalid");
-  }
-  if (body.accepted === true) {
-    return { accepted: true };
-  }
-  if (body.accepted === false) {
-    return {
-      accepted: false,
-      ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
-    };
-  }
-  throw new DshApiError("DSH respond receipt is invalid");
 }
 
 function promptContent(input: {

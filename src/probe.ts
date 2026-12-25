@@ -17,6 +17,7 @@ import { DshApiError } from "./dsh-cli-client";
 import { DshWebRpcClient, type DshFetch } from "./dsh-rpc-client";
 import { resolveEffectiveDshTransport } from "./plugin";
 import { loopbackHttpUrl, resolveOperatorDshBaseUrl } from "./dsh-url";
+import { DSH_CLI_PACKAGE, DSH_CLI_VERSION, dshVersionSupported } from "./dsh-version";
 
 const PROBE_TTL_MS = 20_000;
 const PROBE_FAIL_TTL_MS = 2_000;
@@ -33,9 +34,7 @@ export const DSH_CLUSTER_READY_HINT = "Cluster DSH is reachable.";
 export const DSH_CLI_MISSING_HINT = "dsh must work in your terminal.";
 export const DSH_CLI_READY_HINT = "dsh is on PATH.";
 
-/** Protocol this connector calls. Install this package, not a newer or older dsh. */
-export const DSH_CLI_VERSION = "0.2.2-rc.5";
-export const DSH_CLI_PACKAGE = `@deepseek-ai/dsh@${DSH_CLI_VERSION}`;
+export { DSH_CLI_PACKAGE, DSH_CLI_VERSION, DSH_SOURCE_TAG, dshVersionSupported } from "./dsh-version";
 export const DSH_CLI_INSTALL_COMMAND = `npm install -g ${DSH_CLI_PACKAGE}`;
 
 const DSH_WEB_PORT = 3080;
@@ -129,7 +128,7 @@ export function dshCliCatalogHint(commandPresent: boolean): CopyRef {
 
 export function dshCliVersionHint(version: string | undefined): CopyRef {
   if (!version) return "probe.cliMissing";
-  return version === DSH_CLI_VERSION ? "probe.cliReady" : "probe.cliVersion";
+  return dshVersionSupported(version) ? "probe.cliReady" : "probe.cliVersion";
 }
 
 export async function probeDshCatalog(options: {
@@ -245,7 +244,7 @@ function webService(
   foundVersion: string | undefined,
 ): ConnectorCatalogServiceState {
   const phase = webPhase(probe);
-  const found = foundVersion && foundVersion !== DSH_CLI_VERSION ? foundVersion : undefined;
+  const found = foundVersion && !dshVersionSupported(foundVersion) ? foundVersion : undefined;
   return {
     ready: probe.up && probe.auth_required !== true && probe.api_incompatible !== true,
     hint: dshWebCatalogHint(probe),

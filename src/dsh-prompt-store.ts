@@ -1,4 +1,17 @@
-import type { PromptAnswer, ThreadPrompt } from "@regenic/connector-contract";
+import type { JsonValue, PromptAnswer, ThreadPrompt } from "@regenic/connector-contract";
+
+/** Agent-scoped DSH waterfalls this connector answers (`dsh-api-remotes` forwarding allowlist). */
+export const DSH_QUESTION_EVENT = "user-questions/request";
+export const DSH_APPROVAL_EVENT = "approval/request";
+
+/**
+ * DSH replays still-pending waterfalls right after the `$events` `ready` item,
+ * with no end marker. Until this window passes the replay may be incomplete.
+ */
+export const DSH_EVENTS_SETTLE_MS = 500;
+
+/** Replies to one forwarded waterfall from the event stream's own Peer. */
+export type DshEventResponder = (eventId: string, value: JsonValue) => Promise<void>;
 
 const stores = new Map<string, DshPromptStore>();
 
@@ -15,34 +28,38 @@ export function dropDshPromptStore(installationId: string): void {
   stores.delete(installationId);
 }
 
+interface PendingEvent {
+  sessionId: string;
+  /** `wait.callId` of a timed question; the same call later turns `continued`. */
+  callId?: string;
+  prompt: ThreadPrompt;
+}
+
+interface ProjectedQuestions {
+  userQuestions?: unknown;
+  inbox?: unknown;
+}
+
+/**
+ * Open DSH prompts for one installation.
+ *
+ * A blocking question, an open timed question, and a tool approval exist only
+ * as pending Remote Event waterfalls; a timed question whose foreground wait
+ * ended is `continued` in the `userQuestions` projection.
+ */
 export class DshPromptStore {
-  private readonly bySession = new Map<string, Map<string, ThreadPrompt>>();
+  private readonly events = new Map<string, PendingEvent>();
+  private readonly projected = new Map<string, ProjectedQuestions>();
+  private readonly continued = new Map<string, Map<string, ThreadPrompt>>();
+  private responderFn: DshEventResponder | undefined;
+  private replayed: Set<string> | undefined;
+  private eventsLive = false;
+  private controlLive = false;
   private revision = 0;
-  private readonly synchronized = new Set<string>();
-  private readonly emptyQuestions = new Set<string>();
 
-  invalidateSnapshots(): void {
-    this.synchronized.clear();
-    this.emptyQuestions.clear();
-    this.bySession.clear();
-    this.revision += 1;
-  }
-
-  snapshot(sessionId: string): ThreadPrompt[] | { questions_empty: true } | undefined {
-    if (this.synchronized.has(sessionId)) return this.list(sessionId);
-    return this.emptyQuestions.has(sessionId) ? { questions_empty: true } : undefined;
-  }
-
-  observeQuestionProjection(sessionId: string, values: unknown): boolean {
-    if (!isObject(values) || !isObject(values.userQuestions) ||
-      !Array.isArray(values.userQuestions.active)) return false;
-    if (values.userQuestions.active.length) return this.emptyQuestions.delete(sessionId);
-
-    this.emptyQuestions.add(sessionId);
-    for (const prompt of this.list(sessionId)) {
-      if (prompt.prompt_id.startsWith("q:")) this.remove(sessionId, prompt.prompt_id);
-    }
-    return true;
+  /** Complete list while both streams are live; `undefined` while the store may be missing prompts. */
+  snapshot(sessionId: string): ThreadPrompt[] | undefined {
+    return this.eventsLive && this.controlLive ? this.list(sessionId) : undefined;
   }
 
   generation(): string {
@@ -50,161 +67,230 @@ export class DshPromptStore {
   }
 
   list(sessionId: string): ThreadPrompt[] {
-    return [...(this.bySession.get(sessionId)?.values() ?? [])];
+    const prompts: ThreadPrompt[] = [];
+    const waiting = new Set<string>();
+    for (const event of this.events.values()) {
+      if (event.sessionId !== sessionId) continue;
+      prompts.push(event.prompt);
+      if (event.callId) waiting.add(event.callId);
+    }
+    for (const [callId, prompt] of this.continued.get(sessionId) ?? []) {
+      if (!waiting.has(callId)) prompts.push(prompt);
+    }
+    return prompts;
   }
 
-  put(sessionId: string, prompt: ThreadPrompt): void {
-    let bucket = this.bySession.get(sessionId);
-    if (!bucket) {
-      bucket = new Map();
-      this.bySession.set(sessionId, bucket);
-    }
-    bucket.set(prompt.prompt_id, prompt);
+  find(sessionId: string, promptId: string): ThreadPrompt | undefined {
+    return this.list(sessionId).find((prompt) => prompt.prompt_id === promptId);
+  }
+
+  responder(): DshEventResponder | undefined {
+    return this.responderFn;
+  }
+
+  /** The mux socket closed: prompts stay visible, but none can be answered or proven complete. */
+  disconnect(): void {
+    this.responderFn = undefined;
+    this.replayed = undefined;
+    this.eventsLive = false;
+    this.controlLive = false;
     this.revision += 1;
   }
 
-  remove(sessionId: string, promptId: string): boolean {
-    const bucket = this.bySession.get(sessionId);
-    if (!bucket?.delete(promptId)) {
-      return false;
-    }
+  /** A new `$events` generation opened; its replay will re-deliver every waterfall still pending. */
+  eventsReady(responder: DshEventResponder): void {
+    this.responderFn = responder;
+    this.replayed = new Set();
+    this.eventsLive = false;
     this.revision += 1;
-    if (bucket.size === 0) {
-      this.bySession.delete(sessionId);
+  }
+
+  /** Close the replay window and drop waterfalls the new generation did not re-deliver. */
+  settleEvents(): string[] {
+    const replayed = this.replayed ?? new Set<string>();
+    const touched = new Set<string>();
+    for (const [eventId, event] of this.events) {
+      if (replayed.has(eventId)) continue;
+      this.events.delete(eventId);
+      touched.add(event.sessionId);
     }
+    this.replayed = undefined;
+    this.eventsLive = true;
+    this.revision += 1;
+    return [...touched];
+  }
+
+  /** Record one forwarded `waterfall` item. Returns its Session id when it opened a prompt. */
+  offerWaterfall(frame: Record<string, unknown>): string | undefined {
+    const eventId = nonEmpty(frame.eventId);
+    const sessionId = nonEmpty(frame.agentId);
+    const request = isObject(frame.request) ? frame.request : undefined;
+    if (!eventId || !sessionId || !request) return undefined;
+    const prompt = frame.event === DSH_QUESTION_EVENT
+      ? questionPrompt(questionPromptId(eventId), request.questions)
+      : frame.event === DSH_APPROVAL_EVENT
+        ? approvalPrompt(eventId, request)
+        : undefined;
+    if (!prompt) return undefined;
+    const wait = isObject(request.wait) ? request.wait : undefined;
+    const callId = frame.event === DSH_QUESTION_EVENT ? nonEmpty(wait?.callId) : undefined;
+    this.events.set(eventId, { sessionId, ...(callId ? { callId } : {}), prompt });
+    this.replayed?.add(eventId);
+    this.revision += 1;
+    return sessionId;
+  }
+
+  /** DSH settled a waterfall elsewhere (another Client answered, or the request was withdrawn). */
+  cancelEvent(eventId: string): string | undefined {
+    const event = this.events.get(eventId);
+    if (!event) return undefined;
+    this.events.delete(eventId);
+    this.revision += 1;
+    return event.sessionId;
+  }
+
+  /** `session/control` baseline: complete projection values for every Session the Host lists. */
+  controlBaseline(projections: unknown): string[] {
+    const touched = new Set([...this.continued.keys()]);
+    this.projected.clear();
+    this.continued.clear();
+    if (isObject(projections)) {
+      for (const [sessionId, block] of Object.entries(projections)) {
+        const values = isObject(block) && isObject(block.values) ? block.values : {};
+        this.projected.set(sessionId, { userQuestions: values.userQuestions, inbox: values.inbox });
+        this.refreshContinued(sessionId);
+        touched.add(sessionId);
+      }
+    }
+    this.controlLive = true;
+    this.revision += 1;
+    return [...touched];
+  }
+
+  /** `session/control` projection frame: only listed keys changed. */
+  controlChanges(sessionId: string, changes: unknown): boolean {
+    if (!Array.isArray(changes)) return false;
+    const current = this.projected.get(sessionId) ?? {};
+    let relevant = false;
+    for (const change of changes) {
+      if (!isObject(change)) continue;
+      if (change.key === "userQuestions") current.userQuestions = change.val;
+      else if (change.key === "inbox") current.inbox = change.val;
+      else continue;
+      relevant = true;
+    }
+    if (!relevant) return false;
+    this.projected.set(sessionId, current);
+    this.refreshContinued(sessionId);
+    this.revision += 1;
     return true;
   }
 
-  applyEnvelope(rpcId: string, frame: Record<string, unknown>): void {
-    const type = typeof frame.type === "string" ? frame.type : "";
-    const sessionId =
-      typeof frame.sessionId === "string" ? frame.sessionId.trim() : "";
-    if (!sessionId) {
-      return;
+  /** Forget one prompt after its answer was accepted. */
+  remove(sessionId: string, promptId: string): boolean {
+    const parsed = parseDshPromptId(promptId);
+    if (!parsed) return false;
+    if (parsed.kind === "continued") {
+      const bucket = this.continued.get(sessionId);
+      if (!bucket?.delete(parsed.callId)) return false;
+      if (bucket.size === 0) this.continued.delete(sessionId);
+    } else {
+      const event = this.events.get(parsed.eventId);
+      if (event?.sessionId !== sessionId) return false;
+      this.events.delete(parsed.eventId);
     }
-    if (type === "session/subscribed") {
-      if (hasCompletePendingSnapshot(frame)) {
-        this.bySession.delete(sessionId);
-        this.synchronized.add(sessionId);
-        this.revision += 1;
-      }
-      replaySubscribed(this, sessionId, frame);
-      return;
-    }
-    if (type === "question/requested") {
-      const prompt = questionPrompt(rpcId, frame);
-      if (prompt) {
-        this.emptyQuestions.delete(sessionId);
-        this.put(sessionId, prompt);
-      }
-      return;
-    }
-    if (type === "approval/requested") {
-      const prompt = approvalPrompt(rpcId, frame);
-      if (prompt) {
-        this.put(sessionId, prompt);
-      }
-      return;
-    }
-    if (type === "question/resolved") {
-      const questionRpcId =
-        typeof frame.questionRpcId === "string" ? frame.questionRpcId : rpcId;
-      this.remove(sessionId, questionPromptId(questionRpcId));
-      return;
-    }
-    if (type === "approval/resolved") {
-      const approvalId =
-        typeof frame.approvalId === "string" ? frame.approvalId : "";
-      this.removeApproval(sessionId, approvalId);
-    }
+    this.revision += 1;
+    return true;
   }
 
-  private removeApproval(sessionId: string, approvalId: string): void {
-    if (!approvalId) {
-      return;
+  private refreshContinued(sessionId: string): void {
+    const values = this.projected.get(sessionId);
+    const queued = queuedReplies(values?.inbox);
+    const view = isObject(values?.userQuestions) ? values.userQuestions : undefined;
+    const bucket = new Map<string, ThreadPrompt>();
+    for (const row of Array.isArray(view?.active) ? view.active : []) {
+      if (!isObject(row) || row.state !== "continued") continue;
+      const callId = nonEmpty(row.callId);
+      if (!callId || queued.has(callId)) continue;
+      const prompt = questionPrompt(continuedPromptId(callId), row.questions);
+      if (prompt) bucket.set(callId, prompt);
     }
-    const bucket = this.bySession.get(sessionId);
-    if (!bucket) {
-      return;
-    }
-    for (const id of [...bucket.keys()]) {
-      if (id.endsWith(`:${approvalId}`)) {
-        this.remove(sessionId, id);
-      }
-    }
+    if (bucket.size) this.continued.set(sessionId, bucket);
+    else this.continued.delete(sessionId);
   }
 }
 
-export function questionPromptId(rpcId: string): string {
-  return `q:${rpcId}`;
+export function questionPromptId(eventId: string): string {
+  return `q:${eventId}`;
 }
 
-export function approvalPromptId(rpcId: string, approvalId: string): string {
-  return `a:${rpcId}:${approvalId}`;
+export function approvalPromptId(eventId: string): string {
+  return `a:${eventId}`;
 }
 
-export function parseDshPromptId(promptId: string):
-  | { kind: "question"; rpcId: string }
-  | { kind: "approval"; rpcId: string; approvalId: string }
-  | undefined {
-  if (promptId.startsWith("q:")) {
-    const rpcId = promptId.slice(2).trim();
-    return rpcId ? { kind: "question", rpcId } : undefined;
-  }
-  if (promptId.startsWith("a:")) {
-    const rest = promptId.slice(2);
-    const cut = rest.indexOf(":");
-    if (cut <= 0 || cut === rest.length - 1) {
-      return undefined;
-    }
-    return {
-      kind: "approval",
-      rpcId: rest.slice(0, cut),
-      approvalId: rest.slice(cut + 1),
-    };
-  }
+export function continuedPromptId(callId: string): string {
+  return `c:${callId}`;
+}
+
+export type DshPromptRef =
+  | { kind: "question"; eventId: string }
+  | { kind: "approval"; eventId: string }
+  | { kind: "continued"; callId: string };
+
+export function parseDshPromptId(promptId: string): DshPromptRef | undefined {
+  const id = promptId.slice(2).trim();
+  if (!id || promptId[1] !== ":") return undefined;
+  if (promptId[0] === "q") return { kind: "question", eventId: id };
+  if (promptId[0] === "a") return { kind: "approval", eventId: id };
+  if (promptId[0] === "c") return { kind: "continued", callId: id };
   return undefined;
 }
 
-export function questionPrompt(
-  rpcId: string,
-  frame: Record<string, unknown>,
-): ThreadPrompt | undefined {
-  const questions = settleQuestionIdentity(Array.isArray(frame.questions)
-    ? frame.questions.flatMap((item) => mapQuestion(item))
+/** `AskUserQuestionAnswer`: one item per question, `custom` only when typed. */
+export function dshQuestionAnswer(answer: PromptAnswer): {
+  answers: Array<{ id: string; selected: string[]; custom?: string }>;
+} {
+  return {
+    answers: answer.answers.map((item) => ({
+      id: item.id,
+      selected: [...item.selected],
+      ...(item.custom ? { custom: item.custom } : {}),
+    })),
+  };
+}
+
+/** `ApprovalOutcome` for a decision taken on the approval card. */
+export function dshApprovalOutcome(answer: PromptAnswer): "allowed-once" | "rejected" {
+  const selected = answer.answers[0]?.selected ?? [];
+  return selected.some((label) => /^allow$/i.test(label)) ? "allowed-once" : "rejected";
+}
+
+export function questionPrompt(promptId: string, items: unknown): ThreadPrompt | undefined {
+  const questions = settleQuestionIdentity(Array.isArray(items)
+    ? items.flatMap((item) => mapQuestion(item))
     : []);
   if (questions.length === 0) {
     return undefined;
   }
   const plan = questions.some((question) => question.presentation === "plan_review");
   return {
-    prompt_id: questionPromptId(rpcId),
+    prompt_id: promptId,
     presentation: plan ? "plan_review" : "choice",
-    title: firstHeader(frame.questions),
-    detail: firstDetail(frame.questions),
+    title: firstText(items, "header"),
+    detail: firstText(items, "detail"),
     questions: questions.map(({ presentation: _presentation, ...question }) => question),
   };
 }
 
 export function approvalPrompt(
-  rpcId: string,
-  frame: Record<string, unknown>,
-): ThreadPrompt | undefined {
-  const approvalId =
-    typeof frame.approvalId === "string" ? frame.approvalId.trim() : "";
-  if (!approvalId) {
-    return undefined;
-  }
-  const tool =
-    typeof frame.toolName === "string" && frame.toolName.trim()
-      ? frame.toolName.trim()
-      : "this action";
-  const reason =
-    typeof frame.reason === "string" && frame.reason.trim()
-      ? frame.reason.trim()
-      : `Allow ${tool}?`;
+  eventId: string,
+  request: Record<string, unknown>,
+): ThreadPrompt {
+  const tool = nonEmpty(request.toolName) ?? "this action";
+  const display = isObject(request.displayReason) ? request.displayReason : undefined;
+  const reason = nonEmpty(request.reason) ?? nonEmpty(display?.en) ?? `Allow ${tool}?`;
   return {
-    prompt_id: approvalPromptId(rpcId, approvalId),
+    prompt_id: approvalPromptId(eventId),
     presentation: "approval",
     title: tool,
     detail: reason,
@@ -218,54 +304,18 @@ export function approvalPrompt(
   };
 }
 
-export function dshRespondValue(
-  sessionId: string,
-  parsed: NonNullable<ReturnType<typeof parseDshPromptId>>,
-  answer: PromptAnswer,
-): unknown {
-  if (parsed.kind === "question") {
-    return {
-      sessionId,
-      answer: {
-        answers: answer.answers.map((item) => ({
-          id: item.id,
-          selected: item.selected,
-          ...(item.custom ? { custom: item.custom } : {}),
-        })),
-      },
-    };
-  }
-  const selected = answer.answers[0]?.selected ?? [];
-  const allowed = selected.some((label) => /^allow$/i.test(label));
-  return {
-    sessionId,
-    approvalId: parsed.approvalId,
-    outcome: allowed ? "allowed-once" : "rejected",
-  };
-}
-
-export function muxFrameFromMessage(message: unknown): {
-  rpcId: string;
-  frame: Record<string, unknown>;
-} | undefined {
-  if (!isObject(message)) {
-    return undefined;
-  }
-  if (message.type === "server-request") {
-    const rpcId = typeof message.rpcId === "string" ? message.rpcId : "";
-    const method = typeof message.method === "string" ? message.method : "";
-    const payload = isObject(message.payload) ? message.payload : {};
-    if (!rpcId || !method) {
-      return undefined;
+/** Call ids of replies already waiting in the Session inbox; DSH refuses a second one. */
+function queuedReplies(inbox: unknown): Set<string> {
+  const queued = new Set<string>();
+  if (!isObject(inbox)) return queued;
+  for (const lane of [inbox["next-step"], inbox["next-turn"]]) {
+    for (const message of Array.isArray(lane) ? lane : []) {
+      const source = isObject(message) && isObject(message.source) ? message.source : undefined;
+      const callId = source?.kind === "user-question-reply" ? nonEmpty(source.callId) : undefined;
+      if (callId) queued.add(callId);
     }
-    return { rpcId, frame: { ...payload, type: method } };
   }
-  const type = typeof message.type === "string" ? message.type : "";
-  const rpcId = typeof message.rpcId === "string" ? message.rpcId : "";
-  if (!type) {
-    return undefined;
-  }
-  return { rpcId, frame: message };
+  return queued;
 }
 
 /**
@@ -339,66 +389,19 @@ function mapQuestion(
   ];
 }
 
-function firstHeader(questions: unknown): string | undefined {
+function firstText(questions: unknown, field: "header" | "detail"): string | undefined {
   if (!Array.isArray(questions)) {
     return undefined;
   }
   for (const item of questions) {
-    if (isObject(item) && typeof item.header === "string" && item.header.trim()) {
-      return item.header.trim();
-    }
+    const text = isObject(item) ? nonEmpty(item[field]) : undefined;
+    if (text) return text;
   }
   return undefined;
 }
 
-function firstDetail(questions: unknown): string | undefined {
-  if (!Array.isArray(questions)) {
-    return undefined;
-  }
-  for (const item of questions) {
-    if (isObject(item) && typeof item.detail === "string" && item.detail.trim()) {
-      return item.detail.trim();
-    }
-  }
-  return undefined;
-}
-
-function hasCompletePendingSnapshot(frame: Record<string, unknown>): boolean {
-  return Array.isArray(frame.pending) && frame.pending.every((item) =>
-    isObject(item) && typeof item.rpcId === "string" && item.rpcId.length > 0 &&
-    (item.type === "question/requested" ? Boolean(questionPrompt(item.rpcId, item))
-      : item.type === "approval/requested" && Boolean(approvalPrompt(item.rpcId, item))),
-  );
-}
-
-function replaySubscribed(
-  store: DshPromptStore,
-  sessionId: string,
-  frame: Record<string, unknown>,
-): void {
-  const bags = [frame.pending, frame.questions, frame.approvals];
-  for (const bag of bags) {
-    if (!Array.isArray(bag)) {
-      continue;
-    }
-    for (const item of bag) {
-      if (!isObject(item)) {
-        continue;
-      }
-      const type = typeof item.type === "string" ? item.type : "";
-      if (type !== "question/requested" && type !== "approval/requested") {
-        continue;
-      }
-      const itemRpcId = typeof item.rpcId === "string" ? item.rpcId : "";
-      store.applyEnvelope(itemRpcId, {
-        ...item,
-        sessionId:
-          typeof item.sessionId === "string" && item.sessionId.trim()
-            ? item.sessionId
-            : sessionId,
-      });
-    }
-  }
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
