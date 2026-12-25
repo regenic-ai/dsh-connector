@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/dsh-connector",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -11,6 +11,12 @@
     "node": ">=20"
   },
   "private": true,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "regenic": {
     "plugin": true,
     "catalogOrder": 20,
@@ -39,8 +45,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Keeps DSH request identity, verifies turns, and can cancel or schedule work on the bound session.",
-      "zh": "保留 DSH 请求身份并核验回合，也可以在绑定会话上取消或安排工作。"
+      "en": "Lets DSH call client tools, and only advertises them when the local workspace is readable.",
+      "zh": "允许 DSH 调用客户端工具，并且只在能读取本地工作区时声明这项能力。"
     },
     "purpose": "tools",
     "connectionMode": "any",
