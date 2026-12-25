@@ -3,50 +3,8 @@ import type { DshHistoryEvent } from "./dsh-cli-client";
 const hubs = new Map<string, DshSessionLiveHub>();
 
 export const DSH_WAIT_DEBOUNCE_MS = 20;
-/** Mux frames kept per session until the next poll drains them. */
+/** Events kept per session until the next poll drains them. */
 export const DSH_LIVE_BUFFER_MAX = 200;
-
-/** Mux frames that mean wait(2) should fire for this inferior. */
-export function dshMuxFrameWaits(frame: Record<string, unknown>): boolean {
-  const type = typeof frame.type === "string" ? frame.type : "";
-  if (type === "question/requested" || type === "approval/requested" ||
-      type === "question/resolved" || type === "approval/resolved" || type === "session/subscribed") {
-    return true;
-  }
-  if (type !== "session/event") {
-    return false;
-  }
-  const eventType = sessionEventType(frame.event);
-  return eventType === "turn/start" || eventType === "turn/end";
-}
-
-export function sessionEventFromMuxFrame(
-  frame: Record<string, unknown>,
-): { sessionId: string; event: DshHistoryEvent } | undefined {
-  if (frame.type !== "session/event") {
-    return undefined;
-  }
-  const sessionId =
-    typeof frame.sessionId === "string" ? frame.sessionId.trim() : "";
-  const raw = frame.event;
-  if (!sessionId || !isObject(raw) || typeof raw.type !== "string") {
-    return undefined;
-  }
-  const seq = raw.seq;
-  const time = raw.time;
-  if (typeof seq !== "number" || !Number.isInteger(seq) || typeof time !== "number") {
-    return undefined;
-  }
-  return {
-    sessionId,
-    event: {
-      type: raw.type,
-      seq,
-      time,
-      data: raw.data,
-    },
-  };
-}
 
 export function dshLiveHubFor(installationId: string): DshSessionLiveHub {
   let hub = hubs.get(installationId);
@@ -63,9 +21,9 @@ export function dropDshLiveHub(installationId: string): void {
 }
 
 /**
- * Live sysout for one DSH web install. Mux `session/event` frames land here;
- * poll drains them without advancing the history cursor. Wait listeners are
- * the absentee notify fd (turn/end, live prompts, mux reconnect).
+ * Live sysout for one DSH web install. Offered events land here; poll drains
+ * them without advancing the history cursor. Wait listeners are the absentee
+ * notify fd (session projections, live prompts, mux reconnect).
  */
 export class DshSessionLiveHub {
   private readonly buffers = new Map<string, DshHistoryEvent[]>();
@@ -160,14 +118,4 @@ export class DshSessionLiveHub {
     clearTimeout(timer);
     this.timers.delete(sessionId);
   }
-}
-
-function sessionEventType(value: unknown): string | undefined {
-  return isObject(value) && typeof value.type === "string"
-    ? value.type
-    : undefined;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

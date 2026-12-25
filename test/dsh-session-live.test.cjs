@@ -7,51 +7,13 @@ const {
   DshPromptStore,
   DSH_LIVE_BUFFER_MAX,
   DshSessionLiveHub,
+  DSH_CONTROL_STREAM_ID,
+  DSH_EVENTS_STREAM_ID,
   DshSessionPollConnector,
-  dshMuxFrameWaits,
   openDshMuxSocket,
-  sessionEventFromMuxFrame,
 } = require("../dist");
 
-function turnEndFrame(sessionId, seq) {
-  return {
-    type: "server-request",
-    rpcId: `rpc-${seq}`,
-    method: "session/event",
-    payload: {
-      type: "session/event",
-      sessionId,
-      event: {
-        type: "turn/end",
-        seq,
-        time: 1_724_208_000_000 + seq,
-        data: { turn: 1, reason: { kind: "completed" } },
-      },
-    },
-  };
-}
-
 describe("DSH mux wait", () => {
-  it("unwraps harness session/event frames and treats turn/end as wait", () => {
-    const parsed = sessionEventFromMuxFrame({
-      type: "session/event",
-      sessionId: "sess-1",
-      event: {
-        type: "turn/end",
-        seq: 12,
-        time: 1_724_208_000_000,
-        data: { turn: 1, reason: { kind: "completed" } },
-      },
-    });
-    assert.equal(parsed.sessionId, "sess-1");
-    assert.equal(parsed.event.type, "turn/end");
-    assert.equal(parsed.event.seq, 12);
-    assert.equal(dshMuxFrameWaits({ type: "session/event", event: parsed.event }), true);
-    assert.equal(dshMuxFrameWaits({ type: "session/event", event: { type: "assistant/chunk" } }), false);
-    assert.equal(dshMuxFrameWaits({ type: "question/requested", sessionId: "sess-1" }), true);
-    assert.equal(dshMuxFrameWaits({ type: "assistant/chunk" }), false);
-  });
-
   it("keeps only the newest live frames when a session is not drained", () => {
     const hub = new DshSessionLiveHub();
     for (let seq = 1; seq <= DSH_LIVE_BUFFER_MAX + 1; seq += 1) {
@@ -153,21 +115,13 @@ describe("DSH mux wait", () => {
     assert.equal(replay.batch.records[0].type, "activity");
   });
 
-  it("buffers chunks but notifies waiters only on turn/end and prompt frames", async () => {
+  it("wakes a waiting session on its projection changes and forwarded questions only", async () => {
     const hub = new DshSessionLiveHub();
     const store = new DshPromptStore();
     const mux = new DshMuxSubscriber(
-      {
-        async muxConnection() {
-          return {
-            url: "ws://127.0.0.1:3080/api/remote.mux",
-            cookie: "dsh-auth-test=api-cookie",
-          };
-        },
-        invalidateConnection() {},
-      },
+      { async muxConnection() { return { url: "ws://localhost", cookie: "" }; } },
       store,
-      async () => ({ close() {} }),
+      async () => ({ close() {}, send() {} }),
       hub,
     );
     const seen = [];
@@ -175,28 +129,25 @@ describe("DSH mux wait", () => {
       seen.push("wait");
     });
     mux.acceptMessage(JSON.stringify({
-      type: "server-request",
-      rpcId: "rpc-chunk",
-      method: "session/event",
-      payload: {
-        type: "session/event",
-        sessionId: "sess-1",
-        event: { type: "assistant/chunk", seq: 8, time: 1, data: { chunk: {} } },
-      },
+      type: "item", streamId: DSH_CONTROL_STREAM_ID,
+      value: { type: "projection", sessionId: "other", seq: 3, changes: [] },
     }));
-    mux.acceptMessage(JSON.stringify(turnEndFrame("sess-1", 9)));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(seen.length, 0);
     mux.acceptMessage(JSON.stringify({
-      type: "server-request",
-      rpcId: "rpc-q",
-      method: "question/requested",
-      payload: {
-        sessionId: "sess-1",
-        questions: [{ id: "go", question: "Continue?" }],
+      type: "item", streamId: DSH_CONTROL_STREAM_ID,
+      value: { type: "projection", sessionId: "sess-1", seq: 4, changes: [{ key: "title", val: "x" }] },
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    mux.acceptMessage(JSON.stringify({
+      type: "item", streamId: DSH_EVENTS_STREAM_ID,
+      value: {
+        type: "waterfall", event: "user-questions/request", eventId: "ev-1", agentId: "sess-1",
+        request: { questions: [{ id: "go", question: "Continue?" }] },
       },
     }));
     await new Promise((resolve) => setTimeout(resolve, 40));
-    assert.equal(seen.length, 1);
-    assert.equal(hub.drain("sess-1").map((event) => event.seq).join(","), "8,9");
+    assert.equal(seen.length, 2);
     assert.equal(store.list("sess-1").length, 1);
     dispose();
     mux.stop();

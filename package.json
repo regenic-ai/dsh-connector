@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/dsh-connector",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -45,8 +45,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Rechecks the local DSH listener before reusing a catalog cookie, and keeps an empty run result.",
-      "zh": "复用目录 cookie 前重新检查本机 DSH 监听进程，并保留空的运行结果。"
+      "en": "Shows DSH question and approval cards again on DSH 0.3.0-rc.5 or later.",
+      "zh": "在 DSH 0.3.0-rc.5 或更新版本上重新显示提问和审批卡片。"
     },
     "purpose": "tools",
     "connectionMode": "any",
@@ -75,6 +75,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "check:dsh-version": "node scripts/check-dsh-version.mjs",
     "link-regenic": "node scripts/link-regenic.mjs --required",
     "prebuild": "node scripts/link-regenic.mjs --required",
     "pretest": "node scripts/link-regenic.mjs --required",

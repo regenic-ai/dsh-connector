@@ -47,6 +47,14 @@ describe("DSH catalog probe", () => {
     assert.equal(dshCliVersionHint(undefined), "probe.cliMissing");
     assert.equal(dshCliVersionHint("0.0.1"), "probe.cliVersion");
     assert.equal(dshCliVersionHint(DSH_CLI_VERSION), "probe.cliReady");
+    assert.equal(DSH_CLI_VERSION, "0.3.0-rc.5");
+    for (const older of ["0.2.2-rc.5", "0.3.0-rc.4", "0.3.0-alpha.9", "0.3.0-beta.9"]) {
+      assert.equal(dshCliVersionHint(older), "probe.cliVersion", older);
+    }
+    for (const newer of ["0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1", "0.4.0-alpha.1", "1.0.0", "v0.3.0-rc.5"]) {
+      assert.equal(dshCliVersionHint(newer), "probe.cliReady", newer);
+    }
+    assert.equal(dshCliVersionHint("not-a-version"), "probe.cliVersion");
   });
 
   it("probes dsh web and the local dsh binary from the driver", async () => {
@@ -168,7 +176,7 @@ describe("DSH catalog probe", () => {
     resetDshProbeCache();
   });
 
-  it("treats a different dsh version as not installed for this connector", async () => {
+  it("treats a dsh older than the minimum as not installed for this connector", async () => {
     resetDshProbeCache();
     const probe = await probeDshCatalog({
       env: {},
@@ -180,13 +188,14 @@ describe("DSH catalog probe", () => {
         return "refused";
       },
       async probeVersion() {
-        return "9.9.9";
+        return "0.3.0-rc.4";
       },
     });
     assert.equal(probe.services["dsh-cli"].ready, false);
     assert.equal(probe.services["dsh-cli"].hint, "probe.cliVersion");
     assert.equal(probe.services["dsh-cli"].phase, "outdated");
-    assert.equal(probe.services["dsh-cli"].found_version, "9.9.9");
+    assert.equal(probe.services["dsh-cli"].required_version, "0.3.0-rc.5");
+    assert.equal(probe.services["dsh-cli"].found_version, "0.3.0-rc.4");
     resetDshProbeCache();
   });
 });

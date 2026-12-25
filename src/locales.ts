@@ -1,4 +1,5 @@
 import { defineLocaleTables } from "@regenic/connector-contract";
+import { DSH_CLI_PACKAGE, DSH_CLI_VERSION } from "./dsh-version";
 
 export const dshLocaleTables = defineLocaleTables({
   en: {
@@ -32,12 +33,12 @@ export const dshLocaleTables = defineLocaleTables({
     "prereq.token": "DSH web token",
     "prereq.token.hint":
       "Set REGENIC_DSH_TOKEN before starting the desktop if dsh web requires a Bearer token.",
-    "setup.install.title": "Install dsh 0.2.2-rc.5",
+    "setup.install.title": `Install dsh ${DSH_CLI_VERSION}`,
     "setup.install.body":
-      "This connector needs @deepseek-ai/dsh@0.2.2-rc.5. If it is missing, run the command below.",
-    "setup.update.title": "Update DSH to 0.2.2-rc.5",
+      `This connector needs dsh ${DSH_CLI_VERSION} or later. If it is missing, run the command below.`,
+    "setup.update.title": `Update DSH to ${DSH_CLI_VERSION}`,
     "setup.update.body":
-      "This kernel needs that version. Run the command yourself, then start dsh web again.",
+      "This kernel needs that version or later. Run the command yourself, then start dsh web again.",
     "setup.web.title": "Start the local web server",
     "setup.web.body":
       "Starts dsh web on port 3080. If the port is occupied, check that the listener is local dsh web before entering credentials.",
@@ -69,10 +70,10 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.clusterIncompatible":
       "Cluster DSH is reachable, but its API is not compatible with this connector. Update DSH and try again.",
     "probe.clusterReady": "Cluster DSH is reachable.",
-    "probe.cliMissing": "dsh 0.2.2-rc.5 must work in your terminal.",
+    "probe.cliMissing": `dsh ${DSH_CLI_VERSION} or later must work in your terminal.`,
     "probe.cliVersion":
-      "dsh is installed, but this connector needs 0.2.2-rc.5. Reinstall that version.",
-    "probe.cliReady": "dsh 0.2.2-rc.5 is on PATH.",
+      `dsh is installed, but this connector needs ${DSH_CLI_VERSION} or later. Install ${DSH_CLI_PACKAGE}.`,
+    "probe.cliReady": `dsh ${DSH_CLI_VERSION} or later is on PATH.`,
     "executor.label": "DSH",
     "executor.description":
       "The optional skill and shared task instruction go on stdin ahead of the work evidence.",
@@ -108,12 +109,12 @@ export const dshLocaleTables = defineLocaleTables({
     "prereq.token": "DSH web token",
     "prereq.token.hint":
       "如果 dsh web 需要 Bearer token，启动桌面前设置 REGENIC_DSH_TOKEN。",
-    "setup.install.title": "安装 dsh 0.2.2-rc.5",
+    "setup.install.title": `安装 dsh ${DSH_CLI_VERSION}`,
     "setup.install.body":
-      "这个连接器需要 @deepseek-ai/dsh@0.2.2-rc.5。还没安装时，运行下面的命令。",
-    "setup.update.title": "把 DSH 更新到 0.2.2-rc.5",
+      `这个连接器需要 dsh ${DSH_CLI_VERSION} 或更新版本。还没安装时，运行下面的命令。`,
+    "setup.update.title": `把 DSH 更新到 ${DSH_CLI_VERSION}`,
     "setup.update.body":
-      "这个内核需要这个版本。请自己运行下面的命令，然后重新启动 dsh web。",
+      "这个内核需要这个版本或更新版本。请自己运行下面的命令，然后重新启动 dsh web。",
     "setup.web.title": "启动本机 web 服务",
     "setup.web.body":
       "在 3080 上启动 dsh web。端口已占用时，请确认监听者是本机 dsh web 后再输入令牌。",
@@ -145,9 +146,9 @@ export const dshLocaleTables = defineLocaleTables({
     "probe.clusterIncompatible":
       "集群 DSH 可访问，但 API 与此连接器不兼容。请更新 DSH 后重试。",
     "probe.clusterReady": "集群 DSH 可访问。",
-    "probe.cliMissing": "终端里需要能用的 dsh 0.2.2-rc.5。",
-    "probe.cliVersion": "已经安装了 dsh，但这个连接器需要 0.2.2-rc.5。请改成这个版本。",
-    "probe.cliReady": "dsh 0.2.2-rc.5 已在 PATH 上。",
+    "probe.cliMissing": `终端里需要能用的 dsh ${DSH_CLI_VERSION} 或更新版本。`,
+    "probe.cliVersion": `已经安装了 dsh，但这个连接器需要 ${DSH_CLI_VERSION} 或更新版本。请安装 ${DSH_CLI_PACKAGE}。`,
+    "probe.cliReady": `dsh ${DSH_CLI_VERSION} 或更新版本已在 PATH 上。`,
     "executor.label": "DSH",
     "executor.description": "可选的 Skill 和公共任务说明会写在工作材料前面，从 stdin 送进去。",
     "executor.field.skill": "Skill",
