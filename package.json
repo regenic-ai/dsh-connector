@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/dsh-connector",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -45,8 +45,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Lets DSH call client tools, and only advertises them when the local workspace is readable.",
-      "zh": "允许 DSH 调用客户端工具，并且只在能读取本地工作区时声明这项能力。"
+      "en": "Rechecks the local DSH listener before reusing a catalog cookie, and keeps an empty run result.",
+      "zh": "复用目录 cookie 前重新检查本机 DSH 监听进程，并保留空的运行结果。"
     },
     "purpose": "tools",
     "connectionMode": "any",
