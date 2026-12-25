@@ -426,7 +426,9 @@ async function probeLocalService(
   try {
     const token = env.REGENIC_DSH_TOKEN?.trim();
     const port = localPort(baseUrl);
-    if (!token && port && await (inspectListener ?? inspectPort)(port) === "foreign") {
+    // A shared HTTP cookie can outlive the local process that issued it.
+    // Check the listener even when the RPC client can skip /connect.
+    if (port && await (inspectListener ?? inspectPort)(port) === "foreign") {
       return { up: false, wrong_target: true };
     }
     const fetch = probeFetch(fetchImpl);
