@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.11] - 2026-12-25
+
+DSH 的各种提问形式都按统一的卡片格式交给内核。普通提问可以自己填写，也可以不答（DSH 把不答记为跳过）。每道题的补充说明单独带上，计划审阅的计划正文因此能显示出来。DSH 的权限确认按审批卡片显示，批准项标为建议。需要内核的 `PromptQuestion.detail` 和 `allow_skip` 字段；旧内核会忽略这两个字段。
+
 ## [0.1.10] - 2026-12-25
 
 DSH 的提问卡片重新送到助手页。DSH 0.3.0 去掉了 Mux 上的 `question/requested` 和 `/api/respond`；连接器改按 DSH 0.3.0 的 Remote Events 接收和回答：以 `interactions=answer` 建立 Mux，订阅 `$events`，把 `user-questions/request` 和 `approval/request` 瀑布事件变成卡片，答案用同一个 Peer 的 cookie 提交到 `$events/result`。重连后 DSH 重放仍在等待的事件，卡片 id 不变；被别的客户端答掉或撤回的卡片随 `cancel` 消失。限时提问在前台等待结束后转为 `continued`，从 `session/control` 的 `userQuestions` 投影读出，用 `userQuestions/answer` 回答；收件箱里已排队回复的不再列出。
