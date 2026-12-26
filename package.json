@@ -1,6 +1,6 @@
 {
-  "name": "@regenicapi/dsh-connector",
-  "version": "0.1.11",
+  "name": "@regenic-ai/dsh-connector",
+  "version": "0.1.12",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -20,7 +20,10 @@
   "regenic": {
     "plugin": true,
     "catalogOrder": 20,
-    "id": "@regenicapi/dsh-connector",
+    "id": "@regenic-ai/dsh-connector",
+    "legacyIds": [
+      "@regenicapi/dsh-connector"
+    ],
     "displayName": "DSH",
     "displayNames": {
       "en": "DSH",
@@ -45,8 +48,8 @@
       "zh": "会使用你的 DSH 会话和发送的任务内容。"
     },
     "releaseSummaries": {
-      "en": "Shows every DSH question form, including free text, plan review, and permission, on DSH 0.3.0-rc.5 or later.",
-      "zh": "在 DSH 0.3.0-rc.5 或更新版本上完整显示自由填写、计划审阅和权限确认等提问卡片。"
+      "en": "Publishes as @regenic-ai/dsh-connector. Question cards still show free text, plan review, and permission on DSH 0.3.0-rc.5 or later.",
+      "zh": "以 @regenic-ai/dsh-connector 发布。提问卡片仍完整显示自由填写、计划审阅和权限确认。"
     },
     "purpose": "tools",
     "connectionMode": "any",

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+包名改为 `@regenic-ai/dsh-connector`，和助手同一发布账号。旧名 `@regenicapi/dsh-connector` 记在 `legacyIds` 里，已安装记录仍能对上。
+
 ## [0.1.11] - 2026-12-25
 
 DSH 的各种提问形式都按统一的卡片格式交给内核。普通提问可以自己填写，也可以不答（DSH 把不答记为跳过）。每道题的补充说明单独带上，计划审阅的计划正文因此能显示出来。DSH 的权限确认按审批卡片显示，批准项标为建议。需要内核的 `PromptQuestion.detail` 和 `allow_skip` 字段；旧内核会忽略这两个字段。
