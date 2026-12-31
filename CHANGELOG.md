@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.13] - 2026-12-31
+
+Add opt-in DeepSeek platform wallet observations and structured HTTP 429 throttling for Agent pools.
+
 ## [0.1.12] - 2026-12-26
 
 包名改为 `@regenic-ai/dsh-connector`，和助手同一发布账号。旧名 `@regenicapi/dsh-connector` 记在 `legacyIds` 里，已安装记录仍能对上。
