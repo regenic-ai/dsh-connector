@@ -1,3 +1,4 @@
+import { accountReader } from "./dsh-account";
 import { randomUUID } from "node:crypto";
 import {
   CONNECTOR_PROTOCOL,
@@ -41,27 +42,30 @@ import {
   createDshWebSyncSource,
 } from "./dsh-sync-source";
 
-type CancelSession = (sessionId: string) => Promise<void>;
-const installationCancels = new Map<string, CancelSession>();
+const bindings = new Map<string, {
+  client: () => Promise<DshWebRpcClient>;
+  observe: ReturnType<typeof accountReader>;
+}>();
 const sessionInstallations = new Map<string, Set<string>>();
 
-/** Remember the live DSH web client so executor cancel uses the same credential as the connector. */
+/** Resolve the live installation credential for cancellation and read-only account checks. */
 export function bindDshSessionCancel(
   installation: { id: string; config: Record<string, unknown>; credentials_ref?: string },
   host: Pick<ConnectorHost, "secrets">,
   env: NodeJS.ProcessEnv,
   fetch?: DshFetch,
 ): void {
-  installationCancels.set(installation.id, async (sessionId: string) => {
-    const access_token = await host.secrets?.read("dsh-session", installation.id, "token");
-    await dshWebRpcClient(installation, env, { access_token, fetch }).sessionCancel(sessionId);
-  });
+  const client = async () => {
+    const access_token = await dshAccessToken(installation, env, { secrets: host.secrets });
+    return dshWebRpcClient(installation, env, { access_token, fetch });
+  };
+  bindings.set(installation.id, { client, observe: accountReader(client) });
   const pinned = configString(installation.config, "session_id");
   if (pinned) bindDshSessionInstallation(pinned, installation.id);
 }
 
 export function dropDshSessionCancel(installationId: string): void {
-  installationCancels.delete(installationId);
+  bindings.delete(installationId);
   for (const [sessionId, installations] of sessionInstallations) {
     installations.delete(installationId);
     if (installations.size === 0) sessionInstallations.delete(sessionId);
@@ -73,11 +77,11 @@ export async function cancelBoundDshSession(
   installationId?: string,
 ): Promise<void> {
   const owners = [...(sessionInstallations.get(sessionId) ?? [])]
-    .filter((installationId) => installationCancels.has(installationId));
+    .filter((installationId) => bindings.has(installationId));
   if (installationId) {
-    const cancel = installationCancels.get(installationId);
-    if (!cancel) throw new Error("DSH cancel is not bound to this live installation");
-    await cancel(sessionId);
+    const binding = bindings.get(installationId);
+    if (!binding) throw new Error("DSH cancel is not bound to this live installation");
+    await (await binding.client()).sessionCancel(sessionId);
     return;
   }
   if (owners.length === 0) {
@@ -86,7 +90,7 @@ export async function cancelBoundDshSession(
   if (owners.length !== 1) {
     throw new Error("DSH cancel is ambiguous across live installations");
   }
-  await installationCancels.get(owners[0])!(sessionId);
+  await (await bindings.get(owners[0])!.client()).sessionCancel(sessionId);
 }
 
 function bindDshSessionInstallation(sessionId: string, installationId: string): void {
@@ -94,6 +98,12 @@ function bindDshSessionInstallation(sessionId: string, installationId: string): 
   installations.add(installationId);
   sessionInstallations.set(sessionId, installations);
 }
+
+const walletField = {
+  key: "platform_wallet", type: "string" as const, label: "field.wallet",
+  required: false, default: "off",
+  options: [{ value: "off", label: "option.wallet.off" }, { value: "on", label: "option.wallet.on" }],
+};
 
 export const dshSessionDriver: ChannelDriver = {
   connector_type: "dsh-session",
@@ -170,6 +180,14 @@ export const dshSessionDriver: ChannelDriver = {
       list_title: "prompt",
       prompts: true,
     };
+  },
+
+  async observeConnection(installation) {
+    const binding = bindings.get(installation.id);
+    if (!binding || installation.config.platform_wallet !== "on" || !this.capabilities(installation).create) {
+      return { authorization: "unknown" };
+    }
+    return binding.observe();
   },
 
   async startInstallation(installation, host) {
@@ -308,6 +326,7 @@ export const dshSessionDriver: ChannelDriver = {
         description: "catalog.descriptionHosted",
         credential_hint: "catalog.credentialHint",
         fields: [
+          walletField,
           {
             key: "session_id",
             type: "string" as const,
@@ -391,6 +410,7 @@ export const dshSessionDriver: ChannelDriver = {
           secret: true,
           placeholder: "field.token.placeholder",
         },
+        { ...walletField, visible_when: { field: "transport", value: "web" } },
         {
           key: "base_url",
           type: "string" as const,
@@ -747,6 +767,7 @@ function dshInstallConfig(
   const operatorUrl = resolveOperatorDshBaseUrl();
   if (operatorUrl) {
     const config: Record<string, JsonValue> = { transport: "web" };
+    if (input.platform_wallet === "on") config.platform_wallet = "on";
     const sessionId = configString(input, "session_id");
     if (sessionId) {
       config.session_id = sessionId;
@@ -764,6 +785,7 @@ function dshInstallConfig(
         configString(input, "base_url") ?? "http://127.0.0.1:3080",
       ),
     };
+    if (input.platform_wallet === "on") config.platform_wallet = "on";
     const sessionId = configString(input, "session_id");
     if (sessionId) {
       config.session_id = sessionId;

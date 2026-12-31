@@ -17,6 +17,9 @@ export const dshLocaleTables = defineLocaleTables({
     "field.sessionId.placeholder": "Leave empty to sync all sessions",
     "field.baseUrl": "Base URL",
     "field.baseUrl.placeholder": "Loopback only (127.0.0.1 / localhost)",
+    "field.wallet": "Agent pool funding",
+    "option.wallet.off": "Other provider or no wallet check",
+    "option.wallet.on": "Check DeepSeek platform credit",
     "field.token": "DSH web token",
     "field.token.placeholder":
       "Saved tokens are hidden. Leave empty to keep the saved token, or enter a new one to replace it.",
@@ -95,6 +98,9 @@ export const dshLocaleTables = defineLocaleTables({
     "field.sessionId.placeholder": "留空则同步全部会话",
     "field.baseUrl": "地址",
     "field.baseUrl.placeholder": "仅回环（127.0.0.1 / localhost）",
+    "field.wallet": "Agent 池额度来源",
+    "option.wallet.off": "其他服务或不检查钱包",
+    "option.wallet.on": "检查 DeepSeek 平台钱包余额",
     "field.token": "DSH Web token",
     "field.token.placeholder":
       "已保存的 token 不会显示；留空可保留，输入新 token 可替换。",

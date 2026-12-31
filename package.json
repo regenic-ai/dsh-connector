@@ -1,6 +1,6 @@
 {
   "name": "@regenic-ai/dsh-connector",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Bring DSH sessions into Regenic and hand work to DSH.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -10,7 +10,6 @@
   "engines": {
     "node": ">=20"
   },
-  "private": true,
   "files": [
     "dist",
     "README.md",

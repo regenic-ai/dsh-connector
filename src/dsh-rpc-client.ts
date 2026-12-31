@@ -1,6 +1,7 @@
 import { inspectListener, localPort, type Listener } from "./dsh-listener";
+import { DSH_CLI_VERSION } from "./dsh-version";
 import { randomUUID } from "node:crypto";
-import { runUsage, type RunUsage } from "@regenic/connector-contract";
+import { runUsage, type AgentStartFailure, type RunUsage } from "@regenic/connector-contract";
 import { DshApiError, type DshHistoryEvent, type DshHistoryPage } from "./dsh-cli-client";
 import {
   dshMuxCancelFrame,
@@ -10,6 +11,22 @@ import {
   type DshMuxSocket,
 } from "./dsh-mux-socket";
 import type { DshPromptPart } from "./dsh-prompt-part";
+
+export class DshThrottleError extends DshApiError {
+  readonly agent_start_failure: Extract<AgentStartFailure, { kind: "throttled" }>;
+
+  constructor(header?: string | null) {
+    super("DSH HTTP 429", "throttled");
+    const value = header?.trim() ?? "";
+    const delay = /^\d+$/.test(value) ? Number(value) * 1000
+      : /^[A-Za-z]{3}, .+ GMT$/.test(value) ? Date.parse(value) - Date.now() : NaN;
+    this.agent_start_failure = {
+      kind: "throttled",
+      ...(Number.isSafeInteger(delay) && delay >= 0 && delay <= 8.64e15 - Date.now()
+        ? { retry_after_ms: delay } : {}),
+    };
+  }
+}
 
 export interface DshFetchResponse {
   ok: boolean;
@@ -104,6 +121,19 @@ export class DshWebRpcClient {
     }
     const { value } = await this.call("session/page", { request });
     return parseHistoryPage(value);
+  }
+
+  async accountBalance(): Promise<unknown> {
+    const client = {
+      version: DSH_CLI_VERSION, locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+    };
+    return (await this.call("account/getBalance", { client }, AbortSignal.timeout(2500))).value;
+  }
+
+  async signedOut(): Promise<boolean> {
+    const { value } = await this.call("account/getState", {}, AbortSignal.timeout(2000));
+    return isObject(value) && value.status === "signed-out";
   }
 
   async sessionList(input: { cursor?: string } = {}): Promise<DshSessionListPage> {
@@ -242,7 +272,7 @@ export class DshWebRpcClient {
       throw this.unavailable(error);
     }
     if (!response.ok) {
-      throw await this.statusError(response.status, this.options.access_token);
+      throw await this.statusError(response.status, this.options.access_token, response.headers);
     }
     parseServerResponse(await response.json(), rpcId);
   }
@@ -276,9 +306,11 @@ export class DshWebRpcClient {
   private async call(
     endpoint: string,
     args: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<{ value: unknown; rpc_id: string }> {
     const rpcId = this.createId();
     const response = await this.authenticatedRequest(`api/${endpoint}`, {
+      ...(signal ? { signal } : {}),
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -289,7 +321,7 @@ export class DshWebRpcClient {
       }),
     });
     if (!response.ok) {
-      throw await this.statusError(response.status, this.options.access_token);
+      throw await this.statusError(response.status, this.options.access_token, response.headers);
     }
     return parseServerResponse(await response.json(), rpcId);
   }
@@ -489,7 +521,8 @@ export class DshWebRpcClient {
     );
   }
 
-  private async statusError(status: number, token?: string): Promise<DshApiError> {
+  private async statusError(status: number, token?: string, headers?: DshFetchResponse["headers"]): Promise<DshApiError> {
+    if (status === 429) return new DshThrottleError(headers?.get("retry-after"));
     const port = localPort(this.baseUrl);
     if (status === 401 && port && await (this.options.inspectListener ?? inspectListener)(port) !== "local") {
       return this.wrongTarget(port);
@@ -518,7 +551,7 @@ export class DshWebRpcClient {
       signal: AbortSignal.timeout(5_000),
     });
     if (response.status !== 302) {
-      throw await this.statusError(response.status, token);
+      throw await this.statusError(response.status, token, response.headers);
     }
     const location = response.headers?.get("location");
     const setCookie = response.headers?.get("set-cookie");
